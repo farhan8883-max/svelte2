@@ -1,5 +1,5 @@
-
 <script>
+  import { onDestroy } from 'svelte';
   import { supabase } from '$lib/supabaseClient';
 
   // ==========================================
@@ -15,8 +15,26 @@
   const ACCOUNT_NUMBER = '551301029259535';
   const ACCOUNT_OWNER = 'Agus Yusuf';
 
-  const MAX_FILE_SIZE = 2 * 1024 * 1024;
-  const MAX_DOCUMENT_SIZE = 5 * 1024 * 1024;
+  const THIS_YEAR = new Date().getFullYear();
+
+  // Kolom yang WAJIB diisi (ubah sesuai kebutuhan)
+  const REQUIRED = [
+    'nama_santri',
+    'tempat_lahir',
+    'tanggal_lahir',
+    'jenis_kelamin',
+    'alamat',
+    'hp_santri',
+    'nama_ayah',
+    'nama_ibu'
+  ];
+
+  const pendidikanOptions = [
+    'Tidak Sekolah', 'SD/MI', 'SMP/MTs', 'SMA/MA/SMK',
+    'D1', 'D2', 'D3', 'D4/S1', 'S2', 'S3'
+  ];
+
+  const jenisKelaminOptions = ['Laki-laki', 'Perempuan'];
 
   const formatRupiah = (value) =>
     new Intl.NumberFormat('id-ID', {
@@ -25,15 +43,185 @@
       maximumFractionDigits: 0
     }).format(value);
 
+  // Aturan file
+  const RULES = {
+    kk: {
+      label: 'Dokumen KK',
+      types: ['image/png', 'image/jpeg', 'application/pdf'],
+      formatText: 'PNG, JPG, JPEG, atau PDF',
+      max: 5 * 1024 * 1024,
+      maxText: '5 MB',
+      folder: 'dokumen/kk'
+    },
+    ktp: {
+      label: 'Dokumen KTP',
+      types: ['image/png', 'image/jpeg', 'application/pdf'],
+      formatText: 'PNG, JPG, JPEG, atau PDF',
+      max: 5 * 1024 * 1024,
+      maxText: '5 MB',
+      folder: 'dokumen/ktp'
+    },
+    bukti: {
+      label: 'Bukti pembayaran',
+      types: ['image/png', 'image/jpeg'],
+      formatText: 'PNG, JPG, atau JPEG',
+      max: 2 * 1024 * 1024,
+      maxText: '2 MB',
+      folder: 'pendaftaran'
+    }
+  };
+
+  const docCards = [
+    { type: 'kk', icon: '📄', title: 'Kartu Keluarga (KK)', desc: 'Upload foto atau scan KK', button: 'Pilih File KK' },
+    { type: 'ktp', icon: '🪪', title: 'KTP Orang Tua/Wali', desc: 'Upload foto atau scan KTP', button: 'Pilih File KTP' }
+  ];
+
+  // ==========================================
+  // DEFINISI FIELD FORM
+  // ==========================================
+
+  function personFields(role, title, withPhone = true) {
+    const fields = [
+      { key: `nama_${role}`, label: `Nama ${title}`, type: 'text', max: 150 },
+      { key: `tahun_${role}`, label: `Tahun lahir ${title}`, type: 'number' },
+      {
+        key: `pendidikan_${role}`,
+        label: `Pendidikan ${title}`,
+        type: 'select',
+        options: pendidikanOptions,
+        placeholder: 'Pilih pendidikan'
+      },
+      { key: `pekerjaan_${role}`, label: `Pekerjaan ${title}`, type: 'text', max: 100 },
+      { key: `penghasilan_${role}`, label: `Penghasilan ${title}`, type: 'text', max: 50 }
+    ];
+
+    if (withPhone) {
+      fields.push({ key: `hp_${role}`, label: `Nomor HP ${title}`, type: 'tel', max: 20 });
+    }
+
+    return fields;
+  }
+
+  const sections = [
+    {
+      icon: '👤',
+      title: 'Data Santri',
+      desc: 'Informasi pribadi calon santri',
+      fields: [
+        { key: 'nama_santri', label: 'Nama lengkap santri', type: 'text', max: 150, placeholder: 'Nama sesuai dokumen' },
+        { key: 'tempat_lahir', label: 'Tempat lahir', type: 'text', max: 100 },
+        { key: 'tanggal_lahir', label: 'Tanggal lahir', type: 'date' },
+        {
+          key: 'jenis_kelamin',
+          label: 'Jenis kelamin',
+          type: 'select',
+          options: jenisKelaminOptions,
+          placeholder: 'Pilih jenis kelamin'
+        },
+        { key: 'nik', label: 'NIK (16 digit)', type: 'text', max: 16, inputmode: 'numeric' },
+        { key: 'nisn', label: 'NISN (10 digit)', type: 'text', max: 10, inputmode: 'numeric' },
+        { key: 'alamat', label: 'Alamat lengkap', type: 'textarea', full: true },
+        { key: 'rt', label: 'RT', type: 'text', max: 5 },
+        { key: 'rw', label: 'RW', type: 'text', max: 5 },
+        { key: 'nama_perumahan', label: 'Nama perumahan', type: 'text', max: 150 },
+        { key: 'nama_kelurahan', label: 'Kelurahan / desa', type: 'text', max: 100 },
+        { key: 'nama_kecamatan', label: 'Kecamatan', type: 'text', max: 100 },
+        { key: 'hp_santri', label: 'Nomor HP santri', type: 'tel', max: 20 }
+      ]
+    },
+    {
+      icon: '👨',
+      title: 'Data Ayah',
+      desc: 'Informasi ayah calon santri',
+      fields: personFields('ayah', 'ayah')
+    },
+    {
+      icon: '👩',
+      title: 'Data Ibu',
+      desc: 'Informasi ibu calon santri',
+      fields: personFields('ibu', 'ibu')
+    },
+    {
+      icon: '👥',
+      title: 'Data Wali',
+      desc: 'Isi jika memiliki wali selain orang tua',
+      fields: personFields('wali', 'wali', false)
+    }
+  ];
+
+  const allFields = sections.flatMap((s) => s.fields);
+  const fieldKeys = allFields.map((f) => f.key);
+
+  const LABELS = {
+    ...Object.fromEntries(allFields.map((f) => [f.key, f.label])),
+    kk: 'Dokumen KK',
+    ktp: 'Dokumen KTP',
+    bukti: 'Bukti pembayaran'
+  };
+
+  // Urutan field di halaman (untuk scroll ke error pertama)
+  const ORDERED_KEYS = [...fieldKeys, 'kk', 'ktp', 'bukti'];
+
+  function initialForm() {
+    return Object.fromEntries(fieldKeys.map((key) => [key, '']));
+  }
+
   // ==========================================
   // STATE
   // ==========================================
 
-  let loading = false;
-  let showGuide = true;
+  let form = initialForm();
+  let errors = {};
 
-  let successMessage = '';
-  let errorMessage = '';
+  let docs = {
+    kk: { file: null, preview: '' },
+    ktp: { file: null, preview: '' },
+    bukti: { file: null, preview: '' }
+  };
+
+  let loading = false;
+  let progressText = '';
+  let showGuide = true;
+  let showSuccess = false;
+  let submitError = '';
+
+  let toasts = [];
+  let toastId = 0;
+
+  onDestroy(() => {
+    for (const key of Object.keys(docs)) {
+      if (docs[key].preview) URL.revokeObjectURL(docs[key].preview);
+    }
+  });
+
+  // ==========================================
+  // NOTIFIKASI (TOAST)
+  // ==========================================
+
+  const TOAST_ICONS = {
+    success: '✓',
+    error: '✕',
+    warning: '!',
+    info: 'i'
+  };
+
+  function notify(type, title, message = '', duration = 5500) {
+    const id = ++toastId;
+
+    toasts = [...toasts, { id, type, title, message }];
+
+    if (duration) {
+      setTimeout(() => dismissToast(id), duration);
+    }
+  }
+
+  function dismissToast(id) {
+    toasts = toasts.filter((t) => t.id !== id);
+  }
+
+  // ==========================================
+  // PETUNJUK
+  // ==========================================
 
   function openGuide() {
     showGuide = true;
@@ -43,210 +231,88 @@
     showGuide = false;
   }
 
-  // ==========================================
-  // DATA FORM
-  // ==========================================
-
-  function initialForm() {
-    return {
-      nama_santri: '',
-      tempat_lahir: '',
-      tanggal_lahir: '',
-      jenis_kelamin: '',
-      nik: '',
-      nisn: '',
-      alamat: '',
-      rt: '',
-      rw: '',
-      nama_perumahan: '',
-      nama_kelurahan: '',
-      nama_kecamatan: '',
-      hp_santri: '',
-
-      nama_ayah: '',
-      tahun_ayah: '',
-      pendidikan_ayah: '',
-      pekerjaan_ayah: '',
-      penghasilan_ayah: '',
-      hp_ayah: '',
-
-      nama_ibu: '',
-      tahun_ibu: '',
-      pendidikan_ibu: '',
-      pekerjaan_ibu: '',
-      penghasilan_ibu: '',
-      hp_ibu: '',
-
-      nama_wali: '',
-      tahun_wali: '',
-      pendidikan_wali: '',
-      pekerjaan_wali: '',
-      penghasilan_wali: ''
-    };
-  }
-
-  let form = initialForm();
-
-  const pendidikanOptions = [
-    'Tidak Sekolah',
-    'SD/MI',
-    'SMP/MTs',
-    'SMA/MA/SMK',
-    'D1',
-    'D2',
-    'D3',
-    'D4/S1',
-    'S2',
-    'S3'
-  ];
-
-  const jenisKelaminOptions = [
-    'Laki-laki',
-    'Perempuan'
-  ];
-
-  // ==========================================
-  // FILE STATE
-  // ==========================================
-
-  let buktiFile = null;
-  let previewBukti = '';
-
-  let kkFile = null;
-  let ktpFile = null;
-
-  let kkPreview = '';
-  let ktpPreview = '';
-
-  function clearPreview(url) {
-    if (url) {
-      URL.revokeObjectURL(url);
-    }
+  function onKeydown(event) {
+    if (event.key === 'Escape' && showGuide) closeGuide();
   }
 
   // ==========================================
-  // VALIDASI BUKTI PEMBAYARAN
+  // ERROR PER FIELD
   // ==========================================
 
-  function handleFileChange(event) {
-    const file = event.currentTarget.files?.[0];
+  function setError(key, message) {
+    errors = { ...errors, [key]: message };
+  }
 
-    clearPreview(previewBukti);
+  function clearError(key) {
+    if (!errors[key]) return;
 
-    buktiFile = null;
-    previewBukti = '';
-    errorMessage = '';
+    const next = { ...errors };
+    delete next[key];
+    errors = next;
+  }
+
+  function scrollToField(key) {
+    const el = document.getElementById(`f-${key}`);
+    if (!el) return;
+
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    setTimeout(() => {
+      el.querySelector('input:not([type="file"]), select, textarea')
+        ?.focus({ preventScroll: true });
+    }, 350);
+  }
+
+  // ==========================================
+  // FILE
+  // ==========================================
+
+  function setDoc(type, file) {
+    if (docs[type].preview) URL.revokeObjectURL(docs[type].preview);
+
+    const preview =
+      file && file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
+
+    docs = { ...docs, [type]: { file, preview } };
+  }
+
+  function handleFile(event, type) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    const rule = RULES[type];
+
+    setDoc(type, null);
 
     if (!file) return;
 
-    if (!['image/png', 'image/jpeg'].includes(file.type)) {
-      errorMessage = 'Bukti pembayaran harus PNG atau JPG.';
-      event.currentTarget.value = '';
+    if (!rule.types.includes(file.type)) {
+      input.value = '';
+
+      const message = `${rule.label} harus berformat ${rule.formatText}.`;
+      setError(type, message);
+      notify('error', 'Format file tidak sesuai', message);
       return;
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-      errorMessage = 'Bukti pembayaran maksimal 2 MB.';
-      event.currentTarget.value = '';
+    if (file.size > rule.max) {
+      input.value = '';
+
+      const size = (file.size / 1024 / 1024).toFixed(1);
+      const message = `${rule.label} berukuran ${size} MB. Maksimal ${rule.maxText}.`;
+      setError(type, message);
+      notify('error', 'Ukuran file terlalu besar', message);
       return;
     }
 
-    buktiFile = file;
-    previewBukti = URL.createObjectURL(file);
+    clearError(type);
+    setDoc(type, file);
   }
 
-  // ==========================================
-  // VALIDASI KK DAN KTP
-  // ==========================================
+  function removeDoc(type) {
+    setDoc(type, null);
 
-  function handleDocumentChange(event, type) {
-    const file = event.currentTarget.files?.[0];
-    const isKK = type === 'kk';
-
-    if (isKK) {
-      clearPreview(kkPreview);
-      kkFile = null;
-      kkPreview = '';
-    } else {
-      clearPreview(ktpPreview);
-      ktpFile = null;
-      ktpPreview = '';
-    }
-
-    errorMessage = '';
-
-    if (!file) return;
-
-    const allowedTypes = [
-      'image/png',
-      'image/jpeg',
-      'application/pdf'
-    ];
-
-    if (!allowedTypes.includes(file.type)) {
-      errorMessage = 'Dokumen harus PNG, JPG, JPEG, atau PDF.';
-      event.currentTarget.value = '';
-      return;
-    }
-
-    if (file.size > MAX_DOCUMENT_SIZE) {
-      errorMessage = 'Ukuran dokumen maksimal 5 MB.';
-      event.currentTarget.value = '';
-      return;
-    }
-
-    const preview = file.type.startsWith('image/')
-      ? URL.createObjectURL(file)
-      : '';
-
-    if (isKK) {
-      kkFile = file;
-      kkPreview = preview;
-    } else {
-      ktpFile = file;
-      ktpPreview = preview;
-    }
-  }
-
-  // ==========================================
-  // HAPUS FILE
-  // ==========================================
-
-  function removeDocument(type) {
-    if (type === 'kk') {
-      clearPreview(kkPreview);
-
-      kkFile = null;
-      kkPreview = '';
-
-      const input = document.getElementById('dokumen_kk');
-
-      if (input) input.value = '';
-    } else {
-      clearPreview(ktpPreview);
-
-      ktpFile = null;
-      ktpPreview = '';
-
-      const input = document.getElementById('dokumen_ktp');
-
-      if (input) input.value = '';
-    }
-
-    errorMessage = '';
-  }
-
-  function removeBukti() {
-    clearPreview(previewBukti);
-
-    buktiFile = null;
-    previewBukti = '';
-
-    const input = document.getElementById('bukti_pembayaran');
-
+    const input = document.getElementById(`input-${type}`);
     if (input) input.value = '';
-
-    errorMessage = '';
   }
 
   // ==========================================
@@ -256,131 +322,183 @@
   async function copyAccountNumber() {
     try {
       await navigator.clipboard.writeText(ACCOUNT_NUMBER);
-
-      successMessage = 'Nomor rekening berhasil disalin!';
-      errorMessage = '';
+      notify('success', 'Berhasil disalin', 'Nomor rekening sudah disalin.', 3000);
     } catch (error) {
-      successMessage = '';
-      errorMessage = 'Gagal menyalin nomor rekening.';
+      notify('error', 'Gagal menyalin', 'Salin nomor rekening secara manual.');
     }
   }
 
   // ==========================================
-  // UPLOAD KK DAN KTP
+  // VALIDASI
   // ==========================================
 
-  async function uploadDocument(file, folder) {
-    const extension = file.name.split('.').pop()?.toLowerCase() || 'bin';
+  function validate() {
+    const result = {};
 
-    const filePath =
-      `dokumen/${folder}/${crypto.randomUUID()}.${extension}`;
+    // Kolom wajib
+    for (const key of REQUIRED) {
+      if (!String(form[key] ?? '').trim()) {
+        result[key] = `${LABELS[key]} wajib diisi.`;
+      }
+    }
 
-    const { error } = await supabase.storage
-      .from(DOCUMENT_BUCKET)
-      .upload(filePath, file, {
-        contentType: file.type,
-        upsert: false
-      });
+    // Format: dilewati jika kosong, atau diisi "xxxx" pada kolom opsional
+    const shouldCheck = (key) => {
+      const value = String(form[key] ?? '').trim();
 
-    if (error) throw error;
+      if (!value) return false;
+      if (!REQUIRED.includes(key) && /^x+$/i.test(value)) return false;
 
-    return filePath;
-  }
-
-  // ==========================================
-  // UPLOAD BUKTI PEMBAYARAN
-  // ==========================================
-
-  async function uploadPaymentProof(file) {
-    const extension = file.type === 'image/png' ? 'png' : 'jpg';
-
-    const filePath =
-      `pendaftaran/${crypto.randomUUID()}.${extension}`;
-
-    const { error } = await supabase.storage
-      .from(BUCKET)
-      .upload(filePath, file, {
-        contentType: file.type,
-        upsert: false
-      });
-
-    if (error) throw error;
-
-    const { data } = supabase.storage
-      .from(BUCKET)
-      .getPublicUrl(filePath);
-
-    return {
-      path: filePath,
-      url: data.publicUrl
+      return true;
     };
+
+    if (shouldCheck('nik') && !/^\d{16}$/.test(form.nik.trim())) {
+      result.nik = 'NIK harus 16 digit angka.';
+    }
+
+    if (shouldCheck('nisn') && !/^\d{10}$/.test(form.nisn.trim())) {
+      result.nisn = 'NISN harus 10 digit angka.';
+    }
+
+    for (const key of ['hp_santri', 'hp_ayah', 'hp_ibu']) {
+      if (!result[key] && shouldCheck(key)) {
+        const phone = form[key].replace(/[\s-]/g, '');
+
+        if (!/^(\+62|62|0)\d{8,13}$/.test(phone)) {
+          result[key] = 'Nomor HP tidak valid. Contoh: 081234567890.';
+        }
+      }
+    }
+
+    for (const key of ['tahun_ayah', 'tahun_ibu', 'tahun_wali']) {
+      const value = String(form[key] ?? '').trim();
+
+      if (value) {
+        const year = Number(value);
+
+        if (!Number.isInteger(year) || year < 1900 || year > THIS_YEAR) {
+          result[key] = `Tahun lahir harus antara 1900 dan ${THIS_YEAR}.`;
+        }
+      }
+    }
+
+    // File
+    if (!docs.kk.file) result.kk = 'Dokumen KK wajib diupload.';
+    if (!docs.ktp.file) result.ktp = 'Dokumen KTP wajib diupload.';
+    if (!docs.bukti.file) {
+      result.bukti = `Bukti pembayaran ${formatRupiah(BIAYA_PENDAFTARAN)} wajib diupload.`;
+    }
+
+    return result;
   }
 
   // ==========================================
-  // MEMBERSIHKAN PAYLOAD DATABASE
+  // PESAN ERROR YANG RAMAH
+  // ==========================================
+
+  function friendlyError(error) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return 'Tidak ada koneksi internet. Periksa jaringan Anda lalu coba kirim lagi.';
+    }
+
+    const message = error?.message || '';
+
+    if (/failed to fetch|networkerror|network request failed|load failed/i.test(message)) {
+      return 'Koneksi ke server bermasalah. Periksa internet Anda lalu coba lagi.';
+    }
+
+    if (/row-level security|policy|permission|not authorized|unauthorized/i.test(message)) {
+      return 'Server menolak data pendaftaran (izin database). Silakan hubungi admin pesantren.';
+    }
+
+    if (/bucket not found/i.test(message)) {
+      return 'Penyimpanan file belum siap. Silakan hubungi admin pesantren.';
+    }
+
+    if (/exceeded|too large|payload/i.test(message)) {
+      return 'Ukuran file terlalu besar untuk dikirim. Perkecil ukuran file lalu coba lagi.';
+    }
+
+    if (/duplicate|already exists|unique/i.test(message)) {
+      return 'Data pendaftaran ini sepertinya sudah pernah dikirim.';
+    }
+
+    return message || 'Terjadi kesalahan saat mengirim pendaftaran. Silakan coba lagi.';
+  }
+
+  // ==========================================
+  // UPLOAD
+  // ==========================================
+
+  async function uploadFile(file, type) {
+    const rule = RULES[type];
+    const extension = file.name.split('.').pop()?.toLowerCase() || 'bin';
+    const filePath = `${rule.folder}/${crypto.randomUUID()}.${extension}`;
+    const bucket = type === 'bukti' ? BUCKET : DOCUMENT_BUCKET;
+
+    const { error } = await supabase.storage
+      .from(bucket)
+      .upload(filePath, file, {
+        contentType: file.type,
+        upsert: false
+      });
+
+    if (error) throw error;
+
+    const { data } = supabase.storage.from(bucket).getPublicUrl(filePath);
+
+    return { bucket, path: filePath, url: data.publicUrl };
+  }
+
+  // ==========================================
+  // PAYLOAD DATABASE
   // ==========================================
 
   function cleanPayload(buktiUrl, kkPath, ktpPath) {
-    const payload = {
-      ...form,
-      bukti_pembayaran: buktiUrl,
-      kk_path: kkPath,
-      ktp_path: ktpPath
-    };
+    const payload = {};
 
-    const yearFields = [
-      'tahun_ayah',
-      'tahun_ibu',
-      'tahun_wali'
-    ];
-
-    for (const key of yearFields) {
-      payload[key] = payload[key] === ''
-        ? null
-        : Number(payload[key]);
+    for (const key of fieldKeys) {
+      const value = String(form[key] ?? '').trim();
+      payload[key] = value === '' ? null : value;
     }
 
-    for (const key of Object.keys(payload)) {
-      if (payload[key] === '') {
-        payload[key] = null;
-      }
+    for (const key of ['tahun_ayah', 'tahun_ibu', 'tahun_wali']) {
+      payload[key] = payload[key] === null ? null : Number(payload[key]);
     }
+
+    payload.bukti_pembayaran = buktiUrl;
+    payload.kk_path = kkPath;
+    payload.ktp_path = ktpPath;
 
     return payload;
   }
 
   // ==========================================
-  // RESET FORM
+  // RESET
   // ==========================================
 
   function resetForm() {
-    clearPreview(previewBukti);
-    clearPreview(kkPreview);
-    clearPreview(ktpPreview);
-
     form = initialForm();
+    errors = {};
+    submitError = '';
 
-    buktiFile = null;
-    kkFile = null;
-    ktpFile = null;
+    for (const type of Object.keys(docs)) {
+      setDoc(type, null);
 
-    previewBukti = '';
-    kkPreview = '';
-    ktpPreview = '';
-
-    for (const id of [
-      'bukti_pembayaran',
-      'dokumen_kk',
-      'dokumen_ktp'
-    ]) {
-      const input = document.getElementById(id);
-
+      const input = document.getElementById(`input-${type}`);
       if (input) input.value = '';
     }
   }
 
+  function closeSuccess() {
+    showSuccess = false;
+    resetForm();
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   // ==========================================
-  // SUBMIT PENDAFTARAN
+  // SUBMIT
   // ==========================================
 
   async function submitForm(event) {
@@ -388,122 +506,95 @@
 
     if (loading) return;
 
-    successMessage = '';
-    errorMessage = '';
+    submitError = '';
 
-    // Periksa Supabase
     if (!supabase) {
-      errorMessage = 'Supabase client belum tersedia.';
+      submitError = 'Supabase client belum tersedia. Hubungi admin pesantren.';
+      notify('error', 'Pendaftaran gagal dikirim', submitError);
       return;
     }
 
-    // Periksa nama santri
-    if (!form.nama_santri.trim()) {
-      errorMessage = 'Nama santri wajib diisi.';
-      return;
-    }
+    // 1. Validasi
+    errors = validate();
 
-    // Periksa KK
-    if (!kkFile) {
-      errorMessage = 'Pendaftaran gagal! Dokumen KK wajib diupload.';
-      return;
-    }
+    const invalidKeys = ORDERED_KEYS.filter((key) => errors[key]);
 
-    // Periksa KTP
-    if (!ktpFile) {
-      errorMessage = 'Pendaftaran gagal! Dokumen KTP wajib diupload.';
-      return;
-    }
+    if (invalidKeys.length > 0) {
+      const names = invalidKeys.map((key) => LABELS[key]);
+      const shown = names.slice(0, 3).join(', ');
+      const rest = names.length > 3 ? ` dan ${names.length - 3} lainnya` : '';
 
-    // Periksa bukti pembayaran
-    if (!buktiFile) {
-      errorMessage =
-        'Pendaftaran gagal! Bukti pembayaran Rp350.000 wajib diupload.';
-      return;
-    }
-
-    loading = true;
-
-    const uploadedPaths = [];
-
-    try {
-      // 1. Upload KK
-      const kkPath = await uploadDocument(kkFile, 'kk');
-
-      uploadedPaths.push({
-        bucket: DOCUMENT_BUCKET,
-        path: kkPath
-      });
-
-      // 2. Upload KTP
-      const ktpPath = await uploadDocument(ktpFile, 'ktp');
-
-      uploadedPaths.push({
-        bucket: DOCUMENT_BUCKET,
-        path: ktpPath
-      });
-
-      // 3. Upload bukti pembayaran
-      const payment = await uploadPaymentProof(buktiFile);
-
-      uploadedPaths.push({
-        bucket: BUCKET,
-        path: payment.path
-      });
-
-      // 4. Siapkan data
-      const payload = cleanPayload(
-        payment.url,
-        kkPath,
-        ktpPath
+      notify(
+        'warning',
+        'Data belum lengkap',
+        `${shown}${rest} belum benar. Periksa kolom yang bertanda merah.`,
+        7000
       );
 
-      // 5. Simpan ke database
+      scrollToField(invalidKeys[0]);
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      submitError = 'Tidak ada koneksi internet. Pendaftaran belum terkirim.';
+      notify('error', 'Pendaftaran belum terkirim', submitError);
+      return;
+    }
+
+    // 2. Kirim
+    loading = true;
+
+    const uploaded = [];
+
+    try {
+      progressText = 'Mengupload KK...';
+      const kk = await uploadFile(docs.kk.file, 'kk');
+      uploaded.push(kk);
+
+      progressText = 'Mengupload KTP...';
+      const ktp = await uploadFile(docs.ktp.file, 'ktp');
+      uploaded.push(ktp);
+
+      progressText = 'Mengupload bukti pembayaran...';
+      const bukti = await uploadFile(docs.bukti.file, 'bukti');
+      uploaded.push(bukti);
+
+      progressText = 'Menyimpan data...';
+      const payload = cleanPayload(bukti.url, kk.path, ktp.path);
+
       const { error: insertError } = await supabase
         .from('pendaftaran_santri')
         .insert([payload]);
 
-      if (insertError) {
-        throw insertError;
-      }
+      if (insertError) throw insertError;
 
-      // 6. Berhasil
-      resetForm();
-
-      successMessage =
-        'Alhamdulillah! Pendaftaran santri berhasil dikirim.';
-
-      errorMessage = '';
-
-      window.scrollTo({
-        top: 0,
-        behavior: 'smooth'
-      });
-
+      // 3. Berhasil: tampilkan popup, form BELUM direset
+      showSuccess = true;
     } catch (error) {
       console.error('Kesalahan pendaftaran:', error);
 
-      // Bersihkan file yang sudah terupload jika database gagal
-      for (const item of uploadedPaths) {
+      // Hapus file yang sudah terlanjur terupload
+      for (const item of uploaded) {
         try {
-          const { error: removeError } = await supabase.storage
-            .from(item.bucket)
-            .remove([item.path]);
-
-          if (removeError) {
-            console.error('Gagal membersihkan file:', removeError);
-          }
+          await supabase.storage.from(item.bucket).remove([item.path]);
         } catch (cleanupError) {
           console.error('Cleanup error:', cleanupError);
         }
       }
 
-      errorMessage =
-        error?.message ||
-        'Terjadi kesalahan saat menyimpan pendaftaran.';
+      submitError = friendlyError(error);
 
+      notify(
+        'error',
+        'Pendaftaran gagal dikirim',
+        `${submitError} Data Anda masih tersimpan di form, silakan kirim ulang.`,
+        8000
+      );
+
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       loading = false;
+      progressText = '';
     }
   }
 </script>
@@ -516,7 +607,35 @@
   />
 </svelte:head>
 
+<svelte:window on:keydown={onKeydown} />
+
 <div class="page">
+
+  <!-- NOTIFIKASI TOAST -->
+
+  <div class="toast-stack" aria-live="polite">
+    {#each toasts as toast (toast.id)}
+      <div class="toast {toast.type}" role={toast.type === 'error' ? 'alert' : 'status'}>
+        <div class="toast-icon">{TOAST_ICONS[toast.type]}</div>
+
+        <div class="toast-body">
+          <strong>{toast.title}</strong>
+          {#if toast.message}
+            <p>{toast.message}</p>
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          class="toast-close"
+          on:click={() => dismissToast(toast.id)}
+          aria-label="Tutup notifikasi"
+        >
+          ×
+        </button>
+      </div>
+    {/each}
+  </div>
 
   <!-- FLOATING PETUNJUK -->
 
@@ -530,21 +649,17 @@
     <span>Petunjuk</span>
   </button>
 
-  <!-- MODAL PETUNJUK OTOMATIS -->
+  <!-- MODAL PETUNJUK -->
 
   {#if showGuide}
-
     <div class="modal-overlay">
-
       <div
         class="guide-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="guide-title"
       >
-
         <div class="modal-header">
-
           <div class="guide-icon">📖</div>
 
           <div class="modal-heading">
@@ -560,13 +675,11 @@
           >
             ×
           </button>
-
         </div>
 
         <div class="guide-steps">
 
           <div class="guide-step">
-
             <div class="step-number">1</div>
             <div class="step-icon">📝</div>
 
@@ -574,8 +687,8 @@
               <h3>Isi Formulir Lengkap</h3>
 
               <p>
-                Isi semua data calon santri, orang tua,
-                dan wali dengan benar.
+                Isi data calon santri dan orang tua dengan benar.
+                Kolom bertanda <strong>*</strong> wajib diisi.
               </p>
 
               <div class="step-tip">
@@ -584,11 +697,9 @@
                 Kolom angka, tanggal, dan pilihan opsional boleh dikosongkan.
               </div>
             </div>
-
           </div>
 
           <div class="guide-step">
-
             <div class="step-number">2</div>
             <div class="step-icon">🏦</div>
 
@@ -603,14 +714,12 @@
               <div class="step-tip">
                 <strong>{formatRupiah(BIAYA_PENDAFTARAN)}</strong>
                 <br />
-                Bank BRI - {ACCOUNT_OWNER}
+                {BANK_NAME} - {ACCOUNT_OWNER}
               </div>
             </div>
-
           </div>
 
           <div class="guide-step">
-
             <div class="step-number">3</div>
             <div class="step-icon">📸</div>
 
@@ -627,7 +736,6 @@
                 pendaftaran tidak bisa dikirim.
               </div>
             </div>
-
           </div>
 
         </div>
@@ -639,22 +747,51 @@
         >
           ✓ Mengerti, Mulai Pendaftaran
         </button>
-
       </div>
-
     </div>
+  {/if}
 
+  <!-- POPUP BERHASIL -->
+
+  {#if showSuccess}
+    <div class="modal-overlay success-overlay">
+      <div
+        class="success-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="success-title"
+      >
+        <div class="success-check">
+          <svg viewBox="0 0 52 52" aria-hidden="true">
+            <circle class="check-circle" cx="26" cy="26" r="24" fill="none" />
+            <path class="check-mark" fill="none" d="M14 27l8 8 16-17" />
+          </svg>
+        </div>
+
+        <h2 id="success-title">Pendaftaran Berhasil!</h2>
+
+        <p>
+          Alhamdulillah, data pendaftaran santri beserta dokumen
+          dan bukti pembayaran sudah berhasil dikirim.
+          Mohon tunggu informasi selanjutnya dari pihak pesantren.
+        </p>
+
+        <button
+          type="button"
+          class="understand-button"
+          on:click={closeSuccess}
+        >
+          ✓ Selesai
+        </button>
+      </div>
+    </div>
   {/if}
 
   <!-- HERO -->
 
   <header class="hero">
-
     <div class="hero-content">
-
-      <div class="hero-badge">
-        PENERIMAAN SANTRI BARU
-      </div>
+      <div class="hero-badge">PENERIMAAN SANTRI BARU</div>
 
       <h1>
         Form Pendaftaran
@@ -665,320 +802,131 @@
         Bergabunglah bersama kami untuk menjadi
         generasi Qur'ani yang berakhlak mulia.
       </p>
-
     </div>
 
     <div class="price-card">
-
-      <div class="price-label">
-        🏷️ Biaya Pendaftaran
-      </div>
-
-      <div class="price-value">
-        {formatRupiah(BIAYA_PENDAFTARAN)}
-      </div>
-
+      <div class="price-label">🏷️ Biaya Pendaftaran</div>
+      <div class="price-value">{formatRupiah(BIAYA_PENDAFTARAN)}</div>
       <small>Biaya pendaftaran santri baru</small>
-
     </div>
-
   </header>
 
   <!-- FORM UTAMA -->
 
-  <form class="form-card" on:submit={submitForm}>
+  <form class="form-card" on:submit={submitForm} novalidate>
 
-    {#if successMessage}
-      <div class="alert success" role="status">
-        ✓ {successMessage}
-      </div>
-    {/if}
-
-    {#if errorMessage}
+    {#if submitError}
       <div class="alert error" role="alert">
-        ! {errorMessage}
+        <strong>✕ Pendaftaran belum terkirim.</strong>
+        <span>{submitError}</span>
       </div>
     {/if}
 
-    <!-- DATA SANTRI -->
+    <!-- DATA SANTRI, AYAH, IBU, WALI -->
 
-    <section>
+    {#each sections as section}
+      <section>
+        <div class="section-heading">
+          <div class="section-icon">{section.icon}</div>
 
-      <div class="section-heading">
-        <div class="section-icon">👤</div>
-
-        <div>
-          <h2>Data Santri</h2>
-          <p>Informasi pribadi calon santri</p>
+          <div>
+            <h2>{section.title}</h2>
+            <p>{section.desc}</p>
+          </div>
         </div>
-      </div>
 
-      <div class="grid">
+        <div class="grid">
+          {#each section.fields as f (f.key)}
+            <div class="field" class:full={f.full} id="f-{f.key}">
+              <label for="i-{f.key}">
+                {f.label}
+                {#if REQUIRED.includes(f.key)}<b>*</b>{/if}
+              </label>
 
-        <label class="field">
-          <span>Nama lengkap santri <b>*</b></span>
+              {#if f.type === 'select'}
+                <select
+                  id="i-{f.key}"
+                  bind:value={form[f.key]}
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:change={() => clearError(f.key)}
+                >
+                  <option value="">{f.placeholder || 'Pilih'}</option>
+                  {#each f.options as option}
+                    <option value={option}>{option}</option>
+                  {/each}
+                </select>
 
-          <input
-            bind:value={form.nama_santri}
-            maxlength="150"
-            required
-            placeholder="Nama sesuai dokumen"
-          />
-        </label>
+              {:else if f.type === 'textarea'}
+                <textarea
+                  id="i-{f.key}"
+                  bind:value={form[f.key]}
+                  rows="3"
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:input={() => clearError(f.key)}
+                ></textarea>
 
-        <label class="field">
-          <span>Tempat lahir</span>
-          <input bind:value={form.tempat_lahir} maxlength="100" />
-        </label>
+              {:else if f.type === 'date'}
+                <input
+                  id="i-{f.key}"
+                  type="date"
+                  bind:value={form[f.key]}
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:input={() => clearError(f.key)}
+                />
 
-        <label class="field">
-          <span>Tanggal lahir</span>
-          <input type="date" bind:value={form.tanggal_lahir} />
-        </label>
+              {:else if f.type === 'number'}
+                <input
+                  id="i-{f.key}"
+                  type="number"
+                  min="1900"
+                  max={THIS_YEAR}
+                  bind:value={form[f.key]}
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:input={() => clearError(f.key)}
+                />
 
-        <label class="field">
-          <span>Jenis kelamin</span>
+              {:else if f.type === 'tel'}
+                <input
+                  id="i-{f.key}"
+                  type="tel"
+                  maxlength={f.max}
+                  placeholder="08xxxxxxxxxx"
+                  bind:value={form[f.key]}
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:input={() => clearError(f.key)}
+                />
 
-          <select bind:value={form.jenis_kelamin}>
-            <option value="">Pilih jenis kelamin</option>
+              {:else}
+                <input
+                  id="i-{f.key}"
+                  type="text"
+                  maxlength={f.max}
+                  inputmode={f.inputmode}
+                  placeholder={f.placeholder || ''}
+                  bind:value={form[f.key]}
+                  class:invalid={errors[f.key]}
+                  aria-invalid={!!errors[f.key]}
+                  on:input={() => clearError(f.key)}
+                />
+              {/if}
 
-            {#each jenisKelaminOptions as option}
-              <option value={option}>{option}</option>
-            {/each}
-          </select>
-        </label>
-
-        <label class="field">
-          <span>NIK</span>
-          <input bind:value={form.nik} maxlength="20" inputmode="numeric" />
-        </label>
-
-        <label class="field">
-          <span>NISN</span>
-          <input bind:value={form.nisn} maxlength="20" inputmode="numeric" />
-        </label>
-
-        <label class="field full">
-          <span>Alamat lengkap</span>
-          <textarea bind:value={form.alamat} rows="3"></textarea>
-        </label>
-
-        <label class="field">
-          <span>RT</span>
-          <input bind:value={form.rt} maxlength="5" />
-        </label>
-
-        <label class="field">
-          <span>RW</span>
-          <input bind:value={form.rw} maxlength="5" />
-        </label>
-
-        <label class="field">
-          <span>Nama perumahan</span>
-          <input bind:value={form.nama_perumahan} maxlength="150" />
-        </label>
-
-        <label class="field">
-          <span>Kelurahan / desa</span>
-          <input bind:value={form.nama_kelurahan} maxlength="100" />
-        </label>
-
-        <label class="field">
-          <span>Kecamatan</span>
-          <input bind:value={form.nama_kecamatan} maxlength="100" />
-        </label>
-
-        <label class="field">
-          <span>Nomor HP santri</span>
-          <input bind:value={form.hp_santri} maxlength="20" type="tel" />
-        </label>
-
-      </div>
-
-    </section>
-
-    <!-- DATA AYAH -->
-
-    <section>
-
-      <div class="section-heading">
-        <div class="section-icon">👨</div>
-
-        <div>
-          <h2>Data Ayah</h2>
-          <p>Informasi ayah calon santri</p>
+              {#if errors[f.key]}
+                <small class="field-error">⚠ {errors[f.key]}</small>
+              {/if}
+            </div>
+          {/each}
         </div>
-      </div>
-
-      <div class="grid">
-
-        <label class="field">
-          <span>Nama ayah</span>
-          <input bind:value={form.nama_ayah} maxlength="150" />
-        </label>
-
-        <label class="field">
-          <span>Tahun lahir ayah</span>
-          <input
-            bind:value={form.tahun_ayah}
-            type="number"
-            min="1900"
-            max="2100"
-          />
-        </label>
-
-        <label class="field">
-          <span>Pendidikan ayah</span>
-
-          <select bind:value={form.pendidikan_ayah}>
-            <option value="">Pilih pendidikan</option>
-
-            {#each pendidikanOptions as option}
-              <option value={option}>{option}</option>
-            {/each}
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Pekerjaan ayah</span>
-          <input bind:value={form.pekerjaan_ayah} maxlength="100" />
-        </label>
-
-        <label class="field">
-          <span>Penghasilan ayah</span>
-          <input bind:value={form.penghasilan_ayah} maxlength="50" />
-        </label>
-
-        <label class="field">
-          <span>Nomor HP ayah</span>
-          <input bind:value={form.hp_ayah} maxlength="20" type="tel" />
-        </label>
-
-      </div>
-
-    </section>
-
-    <!-- DATA IBU -->
-
-    <section>
-
-      <div class="section-heading">
-        <div class="section-icon">👩</div>
-
-        <div>
-          <h2>Data Ibu</h2>
-          <p>Informasi ibu calon santri</p>
-        </div>
-      </div>
-
-      <div class="grid">
-
-        <label class="field">
-          <span>Nama ibu</span>
-          <input bind:value={form.nama_ibu} maxlength="150" />
-        </label>
-
-        <label class="field">
-          <span>Tahun lahir ibu</span>
-          <input
-            bind:value={form.tahun_ibu}
-            type="number"
-            min="1900"
-            max="2100"
-          />
-        </label>
-
-        <label class="field">
-          <span>Pendidikan ibu</span>
-
-          <select bind:value={form.pendidikan_ibu}>
-            <option value="">Pilih pendidikan</option>
-
-            {#each pendidikanOptions as option}
-              <option value={option}>{option}</option>
-            {/each}
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Pekerjaan ibu</span>
-          <input bind:value={form.pekerjaan_ibu} maxlength="100" />
-        </label>
-
-        <label class="field">
-          <span>Penghasilan ibu</span>
-          <input bind:value={form.penghasilan_ibu} maxlength="50" />
-        </label>
-
-        <label class="field">
-          <span>Nomor HP ibu</span>
-          <input bind:value={form.hp_ibu} maxlength="20" type="tel" />
-        </label>
-
-      </div>
-
-    </section>
-
-    <!-- DATA WALI -->
-
-    <section>
-
-      <div class="section-heading">
-        <div class="section-icon">👥</div>
-
-        <div>
-          <h2>Data Wali</h2>
-          <p>Isi jika memiliki wali selain orang tua</p>
-        </div>
-      </div>
-
-      <div class="grid">
-
-        <label class="field">
-          <span>Nama wali</span>
-          <input bind:value={form.nama_wali} maxlength="150" />
-        </label>
-
-        <label class="field">
-          <span>Tahun lahir wali</span>
-          <input
-            bind:value={form.tahun_wali}
-            type="number"
-            min="1900"
-            max="2100"
-          />
-        </label>
-
-        <label class="field">
-          <span>Pendidikan wali</span>
-
-          <select bind:value={form.pendidikan_wali}>
-            <option value="">Pilih pendidikan</option>
-
-            {#each pendidikanOptions as option}
-              <option value={option}>{option}</option>
-            {/each}
-          </select>
-        </label>
-
-        <label class="field">
-          <span>Pekerjaan wali</span>
-          <input bind:value={form.pekerjaan_wali} maxlength="100" />
-        </label>
-
-        <label class="field">
-          <span>Penghasilan wali</span>
-          <input bind:value={form.penghasilan_wali} maxlength="50" />
-        </label>
-
-      </div>
-
-    </section>
+      </section>
+    {/each}
 
     <!-- DOKUMEN IDENTITAS -->
 
     <section>
-
       <div class="section-heading">
         <div class="section-icon">📁</div>
 
@@ -990,148 +938,76 @@
 
       <div class="info-box">
         <span>ℹ</span>
-
         Dokumen KK dan KTP wajib diupload.
         Format PNG, JPG, JPEG, atau PDF.
         Ukuran maksimal 5 MB setiap file.
       </div>
 
       <div class="upload-grid">
+        {#each docCards as card (card.type)}
+          <div
+            class="upload-card"
+            class:invalid={errors[card.type]}
+            id="f-{card.type}"
+          >
+            <div class="upload-icon">{card.icon}</div>
 
-        <!-- KK -->
+            <h3>{card.title} <b>*</b></h3>
+            <p>{card.desc}</p>
 
-        <div class="upload-card">
-
-          <div class="upload-icon">📄</div>
-
-          <h3>Kartu Keluarga (KK) <b>*</b></h3>
-
-          <p>Upload foto atau scan KK</p>
-
-          <label class="upload-button">
-
-            <input
-              id="dokumen_kk"
-              type="file"
-              accept="image/png,image/jpeg,application/pdf"
-              on:change={(event) => handleDocumentChange(event, 'kk')}
-              required
-            />
-
-            <span>↑ Pilih File KK</span>
-
-          </label>
-
-          <small>Maksimal 5 MB</small>
-
-          {#if kkFile}
-
-            <div class="file-selected">
-              <span>✓</span>
-              <span class="file-name">{kkFile.name}</span>
-
-              <button
-                type="button"
-                class="remove-file"
-                on:click={() => removeDocument('kk')}
-              >
-                Hapus
-              </button>
-            </div>
-
-            {#if kkPreview}
-              <img
-                src={kkPreview}
-                alt="Preview KK"
-                class="preview-image"
+            <label class="upload-button">
+              <input
+                id="input-{card.type}"
+                type="file"
+                accept="image/png,image/jpeg,application/pdf"
+                on:change={(event) => handleFile(event, card.type)}
               />
-            {:else}
-              <div class="pdf-preview">
-                📕 Dokumen PDF: {kkFile.name}
+
+              <span>↑ {card.button}</span>
+            </label>
+
+            <small>Maksimal 5 MB</small>
+
+            {#if docs[card.type].file}
+              <div class="file-selected">
+                <span>✓</span>
+                <span class="file-name">{docs[card.type].file.name}</span>
+
+                <button
+                  type="button"
+                  class="remove-file"
+                  on:click={() => removeDoc(card.type)}
+                >
+                  Hapus
+                </button>
               </div>
+
+              {#if docs[card.type].preview}
+                <img
+                  src={docs[card.type].preview}
+                  alt="Preview {card.title}"
+                  class="preview-image"
+                />
+              {:else}
+                <div class="pdf-preview">
+                  📕 Dokumen PDF: {docs[card.type].file.name}
+                </div>
+              {/if}
+            {:else}
+              <div class="empty-file">Belum ada file {card.type.toUpperCase()}</div>
             {/if}
 
-          {:else}
-
-            <div class="empty-file">
-              Belum ada file KK
-            </div>
-
-          {/if}
-
-        </div>
-
-        <!-- KTP -->
-
-        <div class="upload-card">
-
-          <div class="upload-icon">🪪</div>
-
-          <h3>KTP Orang Tua/Wali <b>*</b></h3>
-
-          <p>Upload foto atau scan KTP</p>
-
-          <label class="upload-button">
-
-            <input
-              id="dokumen_ktp"
-              type="file"
-              accept="image/png,image/jpeg,application/pdf"
-              on:change={(event) => handleDocumentChange(event, 'ktp')}
-              required
-            />
-
-            <span>↑ Pilih File KTP</span>
-
-          </label>
-
-          <small>Maksimal 5 MB</small>
-
-          {#if ktpFile}
-
-            <div class="file-selected">
-              <span>✓</span>
-              <span class="file-name">{ktpFile.name}</span>
-
-              <button
-                type="button"
-                class="remove-file"
-                on:click={() => removeDocument('ktp')}
-              >
-                Hapus
-              </button>
-            </div>
-
-            {#if ktpPreview}
-              <img
-                src={ktpPreview}
-                alt="Preview KTP"
-                class="preview-image"
-              />
-            {:else}
-              <div class="pdf-preview">
-                📕 Dokumen PDF: {ktpFile.name}
-              </div>
+            {#if errors[card.type]}
+              <small class="field-error center">⚠ {errors[card.type]}</small>
             {/if}
-
-          {:else}
-
-            <div class="empty-file">
-              Belum ada file KTP
-            </div>
-
-          {/if}
-
-        </div>
-
+          </div>
+        {/each}
       </div>
-
     </section>
 
     <!-- PEMBAYARAN -->
 
     <section>
-
       <div class="section-heading">
         <div class="section-icon">💳</div>
 
@@ -1141,23 +1017,16 @@
         </div>
       </div>
 
-      <!-- HARGA -->
-
       <div class="payment-price">
-
         <div>
           <span>Biaya Pendaftaran Santri Baru</span>
           <small>Wajib dibayarkan sebelum mengirim formulir</small>
         </div>
 
         <strong>{formatRupiah(BIAYA_PENDAFTARAN)}</strong>
-
       </div>
 
-      <!-- PERINGATAN WAJIB BAYAR -->
-
       <div class="payment-warning">
-
         <div class="warning-icon">!</div>
 
         <div>
@@ -1172,13 +1041,9 @@
             dan akan dinyatakan gagal.
           </p>
         </div>
-
       </div>
 
-      <!-- INFORMASI BANK -->
-
       <div class="bank-card">
-
         <div class="bank-header">
           <span>INFORMASI TRANSFER</span>
           <strong>BRI</strong>
@@ -1189,7 +1054,6 @@
         <p class="bank-label">Nomor rekening</p>
 
         <div class="rekening-row">
-
           <strong>{ACCOUNT_NUMBER}</strong>
 
           <button
@@ -1199,7 +1063,6 @@
           >
             ▢ Salin
           </button>
-
         </div>
 
         <p class="bank-label">Atas nama</p>
@@ -1211,23 +1074,17 @@
           sebesar <strong>{formatRupiah(BIAYA_PENDAFTARAN)}</strong>.
           Pastikan nomor rekening dan nama penerima sudah benar.
         </div>
-
       </div>
 
-      <!-- UPLOAD BUKTI -->
+      <div class="field" id="f-bukti">
+        <span class="field-title">Upload Screenshot Bukti Pembayaran <b>*</b></span>
 
-      <div class="field">
-
-        <span>Upload Screenshot Bukti Pembayaran <b>*</b></span>
-
-        <label class="payment-upload">
-
+        <label class="payment-upload" class:invalid={errors.bukti}>
           <input
-            id="bukti_pembayaran"
+            id="input-bukti"
             type="file"
             accept="image/png,image/jpeg"
-            on:change={handleFileChange}
-            required
+            on:change={(event) => handleFile(event, 'bukti')}
           />
 
           <span class="payment-upload-icon">☁</span>
@@ -1235,41 +1092,36 @@
           <strong>Pilih Foto Bukti Transfer</strong>
 
           <small>PNG, JPG, JPEG - Maksimal 2 MB</small>
-
         </label>
 
+        {#if errors.bukti}
+          <small class="field-error">⚠ {errors.bukti}</small>
+        {/if}
       </div>
 
-      {#if previewBukti}
-
+      {#if docs.bukti.preview}
         <div class="payment-preview">
-
           <div class="preview-heading">
-
             <strong>Preview Bukti Pembayaran</strong>
 
             <button
               type="button"
               class="remove-file"
-              on:click={removeBukti}
+              on:click={() => removeDoc('bukti')}
             >
               Hapus Foto
             </button>
-
           </div>
 
           <img
-            src={previewBukti}
+            src={docs.bukti.preview}
             alt="Preview bukti pembayaran"
             class="preview-image payment-image"
           />
 
-          <p>{buktiFile?.name}</p>
-
+          <p>{docs.bukti.file?.name}</p>
         </div>
-
       {/if}
-
     </section>
 
     <!-- CATATAN AKHIR -->
@@ -1282,10 +1134,9 @@
       mengirim formulir pendaftaran.
     </div>
 
-    <!-- FOOTER -->
+    <!-- FOOTER FORM -->
 
     <footer>
-
       <p class="required-note">
         <b>*</b> Wajib diisi
       </p>
@@ -1295,17 +1146,14 @@
         class="submit-button"
         disabled={loading}
       >
-
         {#if loading}
           <span class="spinner"></span>
-          Mengupload dan menyimpan...
+          {progressText || 'Mengirim...'}
         {:else}
           <span>➤</span>
           Kirim Pendaftaran
         {/if}
-
       </button>
-
     </footer>
 
   </form>
@@ -1343,7 +1191,137 @@
     overflow: hidden;
   }
 
-  /* FLOATING GUIDE */
+  /* ========== TOAST ========== */
+
+  .toast-stack {
+    position: fixed;
+    z-index: 300;
+    top: 16px;
+    left: 50%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: min(420px, calc(100% - 24px));
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+
+  .toast {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px 14px;
+    border: 1px solid transparent;
+    border-left-width: 5px;
+    border-radius: 12px;
+    background: white;
+    box-shadow: 0 14px 40px rgba(10, 40, 25, 0.22);
+    pointer-events: auto;
+    animation: toastIn 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  }
+
+  @keyframes toastIn {
+    from {
+      opacity: 0;
+      transform: translateY(-18px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .toast-icon {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: white;
+    font-size: 15px;
+    font-weight: 900;
+  }
+
+  .toast-body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .toast-body strong {
+    display: block;
+    font-size: 13px;
+  }
+
+  .toast-body p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: #5d6c63;
+  }
+
+  .toast-close {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #8a968e;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .toast-close:hover {
+    background: #f0f3f1;
+  }
+
+  .toast.success {
+    border-color: #bfe6cd;
+    border-left-color: #22a55b;
+  }
+  .toast.success .toast-icon {
+    background: #22a55b;
+  }
+  .toast.success strong {
+    color: #176b3d;
+  }
+
+  .toast.error {
+    border-color: #f3c9c6;
+    border-left-color: #d9433d;
+  }
+  .toast.error .toast-icon {
+    background: #d9433d;
+  }
+  .toast.error strong {
+    color: #b3322b;
+  }
+
+  .toast.warning {
+    border-color: #f5d9b8;
+    border-left-color: #e58b32;
+  }
+  .toast.warning .toast-icon {
+    background: #e58b32;
+  }
+  .toast.warning strong {
+    color: #9a4b16;
+  }
+
+  .toast.info {
+    border-color: #c8def2;
+    border-left-color: #3b82c4;
+  }
+  .toast.info .toast-icon {
+    background: #3b82c4;
+  }
+  .toast.info strong {
+    color: #2c618f;
+  }
+
+  /* ========== FLOATING GUIDE ========== */
 
   .floating-guide {
     position: fixed;
@@ -1362,7 +1340,7 @@
     font-size: 11px;
     font-weight: 800;
     cursor: pointer;
-    box-shadow: 0 8px 25px rgba(20,70,43,.18);
+    box-shadow: 0 8px 25px rgba(20, 70, 43, 0.18);
     animation: float 3s ease-in-out infinite;
   }
 
@@ -1378,11 +1356,11 @@
   }
 
   @keyframes float {
-    0%,100% { transform: translateY(0); }
+    0%, 100% { transform: translateY(0); }
     50% { transform: translateY(-8px); }
   }
 
-  /* MODAL */
+  /* ========== MODAL ========== */
 
   .modal-overlay {
     position: fixed;
@@ -1392,26 +1370,30 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background: rgba(9,30,19,.68);
+    background: rgba(9, 30, 19, 0.68);
     backdrop-filter: blur(6px);
     overflow-y: auto;
   }
 
+  .success-overlay {
+    z-index: 150;
+  }
+
   .guide-modal {
-    width: min(540px,100%);
+    width: min(540px, 100%);
     max-height: calc(100dvh - 32px);
     overflow-y: auto;
     padding: 25px;
     border-radius: 22px;
     background: white;
-    box-shadow: 0 25px 80px rgba(0,0,0,.22);
-    animation: modalShow .3s ease;
+    box-shadow: 0 25px 80px rgba(0, 0, 0, 0.22);
+    animation: modalShow 0.3s ease;
   }
 
   @keyframes modalShow {
     from {
       opacity: 0;
-      transform: translateY(20px) scale(.97);
+      transform: translateY(20px) scale(0.97);
     }
     to {
       opacity: 1;
@@ -1476,7 +1458,7 @@
 
   .guide-step {
     display: grid;
-    grid-template-columns: 30px 55px minmax(0,1fr);
+    grid-template-columns: 30px 55px minmax(0, 1fr);
     align-items: start;
     gap: 12px;
     padding: 15px 12px;
@@ -1545,7 +1527,80 @@
     cursor: pointer;
   }
 
-  /* HERO */
+  .understand-button:hover {
+    background: #105332;
+  }
+
+  /* ========== POPUP BERHASIL ========== */
+
+  .success-modal {
+    width: min(400px, 100%);
+    padding: 34px 26px 26px;
+    border-radius: 22px;
+    background: white;
+    text-align: center;
+    box-shadow: 0 25px 80px rgba(0, 0, 0, 0.25);
+    animation: modalShow 0.3s ease;
+  }
+
+  .success-check {
+    display: grid;
+    place-items: center;
+    width: 92px;
+    height: 92px;
+    margin: 0 auto 18px;
+    border-radius: 50%;
+    background: #e8f7ed;
+    animation: pop 0.5s ease;
+  }
+
+  .success-check svg {
+    width: 70px;
+    height: 70px;
+  }
+
+  .check-circle {
+    stroke: #22a55b;
+    stroke-width: 3;
+    stroke-dasharray: 151;
+    stroke-dashoffset: 151;
+    animation: draw 0.6s ease forwards;
+  }
+
+  .check-mark {
+    stroke: #22a55b;
+    stroke-width: 4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 40;
+    stroke-dashoffset: 40;
+    animation: draw 0.4s 0.5s ease forwards;
+  }
+
+  @keyframes draw {
+    to { stroke-dashoffset: 0; }
+  }
+
+  @keyframes pop {
+    0% { transform: scale(0.5); opacity: 0; }
+    70% { transform: scale(1.08); }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  .success-modal h2 {
+    margin: 0 0 10px;
+    color: #176b3d;
+    font-size: 22px;
+  }
+
+  .success-modal p {
+    margin: 0;
+    color: #617168;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  /* ========== HERO ========== */
 
   .hero {
     position: relative;
@@ -1553,13 +1608,13 @@
     justify-content: space-between;
     align-items: center;
     gap: 20px;
-    width: min(1100px,100%);
+    width: min(1100px, 100%);
     min-height: 250px;
     margin: 0 auto 24px;
     padding: 38px;
     overflow: hidden;
     border-radius: 22px;
-    background: linear-gradient(110deg,#e5f1e7,#d3e9d9 60%,#b8d8c1);
+    background: linear-gradient(110deg, #e5f1e7, #d3e9d9 60%, #b8d8c1);
   }
 
   .hero::after {
@@ -1567,7 +1622,7 @@
     position: absolute;
     right: 25%;
     bottom: -55px;
-    color: rgba(23,108,67,.055);
+    color: rgba(23, 108, 67, 0.055);
     font-size: 200px;
     font-weight: 900;
     pointer-events: none;
@@ -1594,7 +1649,7 @@
   .hero h1 {
     margin: 0;
     color: #173d2b;
-    font-size: clamp(34px,5vw,55px);
+    font-size: clamp(34px, 5vw, 55px);
     font-weight: 850;
     line-height: 1.08;
   }
@@ -1620,7 +1675,7 @@
     border-radius: 18px;
     background: #145b39;
     color: white;
-    box-shadow: 0 15px 30px rgba(15,79,46,.17);
+    box-shadow: 0 15px 30px rgba(15, 79, 46, 0.17);
   }
 
   .price-label {
@@ -1631,7 +1686,7 @@
 
   .price-value {
     margin: 13px 0 8px;
-    font-size: clamp(23px,3vw,32px);
+    font-size: clamp(23px, 3vw, 32px);
     font-weight: 900;
     white-space: nowrap;
   }
@@ -1641,16 +1696,16 @@
     font-size: 11px;
   }
 
-  /* FORM */
+  /* ========== FORM ========== */
 
   .form-card {
-    width: min(1100px,100%);
+    width: min(1100px, 100%);
     margin: auto;
-    padding: clamp(20px,4vw,38px);
+    padding: clamp(20px, 4vw, 38px);
     border: 1px solid #e3ece5;
     border-radius: 20px;
     background: white;
-    box-shadow: 0 15px 50px rgba(24,67,42,.07);
+    box-shadow: 0 15px 50px rgba(24, 67, 42, 0.07);
   }
 
   section {
@@ -1690,7 +1745,7 @@
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(2,minmax(0,1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px;
   }
 
@@ -1701,7 +1756,8 @@
     gap: 8px;
   }
 
-  .field > span {
+  .field > label,
+  .field-title {
     color: #34483b;
     font-size: 13px;
     font-weight: 700;
@@ -1713,7 +1769,7 @@
     color: #d23b36;
   }
 
-  input:not([type="file"]),
+  input:not([type='file']),
   select,
   textarea {
     width: 100%;
@@ -1725,7 +1781,7 @@
     color: #263b2e;
     outline: none;
     font-size: 13px;
-    transition: .2s;
+    transition: 0.2s;
   }
 
   textarea {
@@ -1736,16 +1792,61 @@
   select:focus,
   textarea:focus {
     border-color: #23804d;
-    box-shadow: 0 0 0 3px rgba(35,128,77,.1);
+    box-shadow: 0 0 0 3px rgba(35, 128, 77, 0.1);
   }
 
   .full {
     grid-column: 1 / -1;
   }
 
-  /* ALERT */
+  /* ========== ERROR FIELD ========== */
+
+  input.invalid,
+  select.invalid,
+  textarea.invalid {
+    border-color: #d9433d;
+    background: #fffafa;
+    animation: shake 0.35s;
+  }
+
+  input.invalid:focus,
+  select.invalid:focus,
+  textarea.invalid:focus {
+    border-color: #d9433d;
+    box-shadow: 0 0 0 3px rgba(217, 67, 61, 0.12);
+  }
+
+  .field-error {
+    color: #c0352f;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .field-error.center {
+    margin-top: 10px;
+    text-align: center;
+  }
+
+  .upload-card.invalid,
+  .payment-upload.invalid {
+    border-color: #d9433d;
+    background: #fffafa;
+    animation: shake 0.35s;
+  }
+
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-5px); }
+    75% { transform: translateX(5px); }
+  }
+
+  /* ========== ALERT ========== */
 
   .alert {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     padding: 14px;
     margin-bottom: 15px;
     border-radius: 10px;
@@ -1753,17 +1854,13 @@
     line-height: 1.6;
   }
 
-  .success {
-    background: #e8f7ed;
-    color: #176b3d;
-  }
-
   .error {
+    border: 1px solid #f3c9c6;
     background: #fff0ef;
     color: #b3322b;
   }
 
-  /* INFO */
+  /* ========== INFO ========== */
 
   .info-box {
     display: flex;
@@ -1777,11 +1874,11 @@
     line-height: 1.6;
   }
 
-  /* UPLOAD */
+  /* ========== UPLOAD ========== */
 
   .upload-grid {
     display: grid;
-    grid-template-columns: repeat(2,minmax(0,1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px;
   }
 
@@ -1842,7 +1939,7 @@
     font-weight: 800;
   }
 
-  .upload-card > small {
+  .upload-card > small:not(.field-error) {
     margin-top: 10px;
     color: #849188;
     font-size: 10px;
@@ -1907,7 +2004,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* PAYMENT */
+  /* ========== PEMBAYARAN ========== */
 
   .payment-price {
     display: flex;
@@ -1940,7 +2037,7 @@
 
   .payment-price > strong {
     color: #176c43;
-    font-size: clamp(17px,3vw,23px);
+    font-size: clamp(17px, 3vw, 23px);
     font-weight: 900;
     white-space: nowrap;
   }
@@ -1984,7 +2081,7 @@
     margin-bottom: 23px;
     border: 1px solid #dce9df;
     border-radius: 15px;
-    background: linear-gradient(135deg,#f2f8f3,#e5f2e8);
+    background: linear-gradient(135deg, #f2f8f3, #e5f2e8);
   }
 
   .bank-header {
@@ -2026,7 +2123,7 @@
 
   .rekening-row > strong {
     color: #1e4730;
-    font-size: clamp(16px,3vw,23px);
+    font-size: clamp(16px, 3vw, 23px);
     letter-spacing: 1px;
     overflow-wrap: anywhere;
   }
@@ -2076,12 +2173,16 @@
     background: #f8fbf8;
     cursor: pointer;
     text-align: center;
-    transition: .2s;
+    transition: 0.2s;
   }
 
   .payment-upload:hover {
     border-color: #176c43;
     background: #eff7f0;
+  }
+
+  .payment-upload.invalid:hover {
+    border-color: #d9433d;
   }
 
   .payment-upload-icon {
@@ -2125,7 +2226,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* FOOTER */
+  /* ========== FOOTER ========== */
 
   .final-note {
     display: flex;
@@ -2181,7 +2282,7 @@
     font-size: 13px;
     font-weight: 800;
     cursor: pointer;
-    transition: .2s;
+    transition: 0.2s;
   }
 
   .submit-button:hover:not(:disabled) {
@@ -2191,16 +2292,16 @@
 
   .submit-button:disabled {
     cursor: wait;
-    opacity: .65;
+    opacity: 0.65;
   }
 
   .spinner {
     width: 16px;
     height: 16px;
-    border: 2px solid rgba(255,255,255,.4);
+    border: 2px solid rgba(255, 255, 255, 0.4);
     border-top-color: white;
     border-radius: 50%;
-    animation: spin .7s linear infinite;
+    animation: spin 0.7s linear infinite;
   }
 
   @keyframes spin {
@@ -2219,7 +2320,7 @@
     color: #176c43;
   }
 
-  /* RESPONSIVE HP */
+  /* ========== RESPONSIVE HP ========== */
 
   @media (max-width: 700px) {
     .page {
@@ -2262,7 +2363,7 @@
     }
 
     .guide-step {
-      grid-template-columns: 27px 43px minmax(0,1fr);
+      grid-template-columns: 27px 43px minmax(0, 1fr);
       gap: 8px;
       padding: 12px 8px;
     }
@@ -2328,7 +2429,7 @@
 
   @media (max-width: 380px) {
     .guide-step {
-      grid-template-columns: 25px minmax(0,1fr);
+      grid-template-columns: 25px minmax(0, 1fr);
     }
 
     .step-icon {
