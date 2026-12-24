@@ -13,7 +13,7 @@
 
   type Section =
     | "home" | "keuangan" | "barcode" | "absensi" | "jadwal"
-    | "pengumuman" | "prestasi" | "spp" | "nilai" | "ngaji";
+    | "pengumuman" | "prestasi" | "spp" | "nilai" | "ngaji" | "peraturan";
 
   interface UserData {
     id: number;
@@ -22,7 +22,7 @@
     kelas?: string;
     kelas_id?: string | number;
   }
-  interface Entry { id: number; date: string; amount: number; kind: "pemasukan" | "pengeluaran"; name: string; user_id: number; }
+  interface Entry { id: number; date: string; created_at?: string | null; amount: number; kind: "pemasukan" | "pengeluaran"; name: string; user_id: number; }
   interface Absensi { id: number; date: string; status: string; }
   interface NgajiAttendance {
     id: number;
@@ -36,7 +36,7 @@
     created_at: string | null;
   }
   interface Pengumuman { id: number; title: string; content: string; created_at: string; }
-  interface SPPItem { bulan: string; key: string; tahun: number; status: "lunas" | "belum_lunas"; jatuh_tempo: string; }
+  interface SPPItem { bulan: string; key: string; tahun: number; status: "lunas" | "belum_lunas"; jatuh_tempo: string; detail?: { paid_at: string; description: string | null; amount: number | null } | null; }
   interface JadwalItem { hari: string; kegiatan: string; waktu: string; }
   interface PrestasiItem { tahun: string; judul: string; tingkat: string; }
   interface StudentGrade {
@@ -73,16 +73,17 @@
   ];
 
   const menuItems: MenuItem[] = [
-    { section: "spp", label: "SPP Santri", icon: "💳", tone: "blue" },
-    { section: "keuangan", label: "Tabungan", icon: "👛", tone: "sky" },
-    { section: "absensi", label: "Presensi", icon: "🗓️", tone: "indigo" },
-    { section: "ngaji", label: "Halaqah Ngaji", icon: "📖", tone: "blue" },
-    { section: "jadwal", label: "Jadwal", icon: "⏱️", tone: "cyan" },
-    { section: "pengumuman", label: "Maklumat", icon: "📢", tone: "amber" },
-    { section: "prestasi", label: "Prestasi", icon: "🏆", tone: "yellow" },
-    { section: "nilai", label: "Raport Nilai", icon: "📝", tone: "purple" },
-    { section: "barcode", label: "Digital Card", icon: "🪪", tone: "blue" },
-    { section: "topup", label: "Isi Saldo", icon: "⚡", tone: "sky" }
+    { section: "spp", label: "SPP Santri", icon: "payments", tone: "blue" },
+    { section: "keuangan", label: "Tabungan", icon: "account_balance_wallet", tone: "sky" },
+    { section: "absensi", label: "Presensi", icon: "calendar_month", tone: "indigo" },
+    { section: "ngaji", label: "Halaqah Ngaji", icon: "menu_book", tone: "blue" },
+    { section: "jadwal", label: "Jadwal", icon: "schedule", tone: "cyan" },
+    { section: "pengumuman", label: "Maklumat", icon: "campaign", tone: "amber" },
+    { section: "prestasi", label: "Prestasi", icon: "emoji_events", tone: "yellow" },
+    { section: "nilai", label: "Raport Nilai", icon: "assignment", tone: "purple" },
+    { section: "barcode", label: "Digital Card", icon: "badge", tone: "blue" },
+    { section: "peraturan", label: "Peraturan Pondok", icon: "gavel", tone: "indigo" },
+    { section: "topup", label: "Isi Saldo", icon: "bolt", tone: "sky" }
   ];
 
   const bannerList: BannerItem[] = [
@@ -108,7 +109,7 @@
 
   /* ===================== THEME & STATE ===================== */
 
-  let isDarkMode = false;
+  const isDarkMode = false; // Tema dikunci ke mode putih.
   let user: UserData | null = null;
   let message = "";
   let toast = "";
@@ -122,6 +123,10 @@
 
   let editNama = "";
   let avatarUrl = "";
+  let avatarUploading = false;
+  let authUserId = "";
+  let keuanganSearch = "";
+  let sppSearch = "";
 
   let entries: Entry[] = [];
   let absensiList: Absensi[] = [];
@@ -153,25 +158,12 @@
   /* ===================== THEME LOGIC ===================== */
 
   function initTheme() {
-    const saved = localStorage.getItem("app_theme");
-    if (saved) {
-      isDarkMode = saved === "dark";
-    } else {
-      isDarkMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    }
-    applyTheme();
-  }
-
-  function toggleTheme() {
-    isDarkMode = !isDarkMode;
-    localStorage.setItem("app_theme", isDarkMode ? "dark" : "light");
-    applyTheme();
+    if (typeof document !== "undefined") document.documentElement.classList.remove("dark");
+    localStorage.setItem("app_theme", "light");
   }
 
   function applyTheme() {
-    if (typeof document !== "undefined") {
-      document.documentElement.classList.toggle("dark", isDarkMode);
-    }
+    if (typeof document !== "undefined") document.documentElement.classList.remove("dark");
   }
 
   /* ===================== REAKTIF ===================== */
@@ -186,6 +178,7 @@
   $: totalPengeluaran = pengeluaran.reduce((t, e) => t + Number(e.amount || 0), 0);
   $: saldo = totalPemasukan - totalPengeluaran;
   $: activeEntries = keuanganTab === "pemasukan" ? pemasukan : pengeluaran;
+  $: searchedEntries = activeEntries.filter((e) => `${e.name || ""} ${e.date || ""} ${e.amount || ""}`.toLowerCase().includes(keuanganSearch.toLowerCase().trim()));
   $: activeTotal = keuanganTab === "pemasukan" ? totalPemasukan : totalPengeluaran;
 
   $: ngajiHadir = ngajiAttendanceList.filter((a) => a.status === "hadir").length;
@@ -195,7 +188,7 @@
 
   $: sppLunas = sppList.filter((s) => s.status === "lunas");
   $: sppBelumLunas = sppList.filter((s) => s.status === "belum_lunas");
-  $: filteredSPP = sppTab === "semua" ? sppList : sppList.filter((s) => s.status === sppTab);
+  $: filteredSPP = (sppTab === "semua" ? sppList : sppList.filter((s) => s.status === sppTab)).filter((s) => `${s.bulan} ${s.tahun} ${s.status} ${s.jatuh_tempo}`.toLowerCase().includes(sppSearch.toLowerCase().trim()));
 
   $: unreadCount = notifications.filter((n) => !seenIds.has(n.id)).length;
   $: unreadPengumuman = notifications.filter((n) => n.section === "pengumuman" && !seenIds.has(n.id)).length;
@@ -221,6 +214,13 @@
     const d = new Date(value);
     if (isNaN(d.getTime())) return value;
     return d.toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
+  }
+
+  function formatTanggalJam(value: string): string {
+    if (!value) return "-";
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return value;
+    return d.toLocaleString("id-ID", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   }
 
   function showToast(text: string) {
@@ -377,6 +377,7 @@
   onMount(async () => {
     initTheme();
     loadUser();
+    await loadCloudAvatar();
 
     if (!user?.id) {
       await goto("/");
@@ -418,12 +419,24 @@
     }
   }
 
+  async function loadCloudAvatar() {
+    const { data: authData } = await supabase.auth.getUser();
+    authUserId = authData.user?.id || "";
+    if (!authUserId) return;
+    const { data, error } = await supabase.from("santri_profiles").select("photo_url").eq("user_id", authUserId).maybeSingle();
+    if (error) {
+      console.warn("Profil foto belum dapat dimuat:", error.message);
+      return;
+    }
+    if (data?.photo_url) avatarUrl = data.photo_url;
+  }
+
   /* ===================== LOAD DATA ===================== */
 
   async function loadEntries() {
     if (!user?.id) return;
     loadingEntries = true;
-    const { data, error } = await supabase.from("entries").select("*").eq("user_id", user.id).order("id", { ascending: false });
+    const { data, error } = await supabase.from("entries").select("*").eq("user_id", user.id).order("date", { ascending: false });
     loadingEntries = false;
     if (error) return fail("Gagal memuat keuangan", error);
     entries = (data || []) as Entry[];
@@ -521,13 +534,27 @@
         paymentData = created;
       }
 
-      sppList = MONTHS.map((m) => ({
-        bulan: m.name,
-        key: m.key,
-        tahun: currentYear,
-        status: paymentData?.[m.key] === true ? "lunas" : "belum_lunas",
-        jatuh_tempo: `10 ${m.name} ${currentYear}`
-      }));
+      let paymentLogs: any[] = [];
+      if (authUserId) {
+        const { data, error: logsError } = await supabase
+          .from("spp_payment_logs")
+          .select("month, paid_at, description, amount")
+          .eq("auth_user_id", authUserId)
+          .eq("year", currentYear);
+        if (logsError && logsError.code !== "42P01") throw logsError;
+        paymentLogs = data || [];
+      }
+      sppList = MONTHS.map((m) => {
+        const log = (paymentLogs || []).find((row: any) => row.month === m.key);
+        return {
+          bulan: m.name,
+          key: m.key,
+          tahun: currentYear,
+          status: paymentData?.[m.key] === true ? "lunas" : "belum_lunas",
+          jatuh_tempo: `10 ${m.name} ${currentYear}`,
+          detail: log ? { paid_at: log.paid_at, description: log.description, amount: log.amount } : null
+        };
+      });
     } catch (error) {
       console.error("Gagal memuat SPP:", error);
       message = "Gagal memproses data tagihan SPP.";
@@ -676,6 +703,25 @@
 <html lang="id"><head><meta charset="utf-8">
 <title>Raport Santri - ${escapeHtml(displayName)}</title>
 <style>
+  :global(.material-symbols-rounded) {
+    font-family: "Material Symbols Rounded";
+    font-weight: normal;
+    font-style: normal;
+    font-size: 1.2em;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    display: inline-flex;
+    white-space: nowrap;
+    word-wrap: normal;
+    direction: ltr;
+    -webkit-font-feature-settings: "liga";
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "liga";
+    vertical-align: middle;
+    align-items: center;
+    justify-content: center;
+  }
   body{font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:40px;color:#0f172a;line-height:1.5}
   .header{display:flex;align-items:center;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px}
   .kop{text-align:center;flex:1}
@@ -692,6 +738,35 @@
   .ttd-box{width:220px}
   .ttd-space{height:75px}
   @media print{.no-print{display:none}body{margin:10mm}}
+
+  /* ===== PEMBARUAN TAMPILAN: PUTIH, FULL WIDTH, TANPA GARIS PEMISAH ===== */
+  :global(html.dark), .modern-app.dark { color-scheme: light; }
+  .modern-app { background: #f7f9fc !important; color: #172033 !important; }
+  .modern-app .card-glass { background: #fff; border: 0; box-shadow: 0 8px 28px rgba(15, 23, 42, .045); }
+  .modern-app .table-responsive-box { border: 0; }
+  .modern-app .glass-table th, .modern-app .glass-table td { border: 0 !important; }
+  .modern-app .glass-table tbody tr { border: 0 !important; }
+  .modern-app .spp-cards-stream { gap: 0; }
+  .modern-app .spp-entry-card { border: 0 !important; border-bottom: 0 !important; border-radius: 0; box-shadow: none; background: transparent; padding: 18px 4px; }
+  .search-line { display:flex; align-items:center; gap:10px; margin:18px 0; padding:12px 15px; border:1px solid #e6ebf2; border-radius:14px; background:#fff; color:#64748b; }
+  .search-line input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:#172033; font:inherit; }
+  .search-line button { border:0; background:#eff6ff; color:#1d4ed8; border-radius:8px; padding:7px 10px; cursor:pointer; font-weight:700; }
+  .finance-list { width:100%; }
+  .spp-payment-detail { display:block; margin-top:7px; color:#64748b; font-size:.76rem; line-height:1.5; }
+  .finance-row { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:18px 4px; border:0; border-bottom:0; background:transparent; }
+  .finance-row-main { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .finance-row-main strong { color:#172033; font-size:.94rem; }
+  .finance-row-main span, .finance-row-main small { color:#64748b; font-size:.78rem; }
+  .finance-amount { white-space:nowrap; font-size:.9rem; }
+  .profile-photo-note { color:#64748b; font-size:.78rem; line-height:1.5; margin:0 0 16px; }
+  .rules-mark { background:#eff6ff; color:#1d4ed8; border-radius:999px; padding:8px 13px; font-size:.78rem; font-weight:800; white-space:nowrap; }
+  .rules-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 28px; }
+  .rules-list article { padding:17px 0; border:0; }
+  .rules-list b { color:#1d4ed8; font-size:.9rem; }
+  .rules-list p { color:#64748b; font-size:.83rem; line-height:1.65; margin:7px 0 0; }
+  .rules-footnote { color:#64748b; font-size:.76rem; line-height:1.5; margin-top:14px; }
+  @media(max-width:650px) { .finance-row { align-items:flex-start; flex-direction:column; gap:9px; } .rules-list { grid-template-columns:1fr; } .rules-mark { display:none; } }
+
 </style></head><body>
 <div class="no-print" style="text-align:right;margin-bottom:16px">
   <button onclick="window.print()" style="padding:10px 18px;background:#2563eb;color:#fff;border:none;border-radius:8px;font-weight:bold;cursor:pointer">Cetak / Simpan PDF</button>
@@ -737,44 +812,50 @@
     saveFile(html, "text/html;charset=utf-8", `Raport_${displayName.replace(/\s+/g, "_")}_${semesterLabel.replace(/\s+/g, "_")}.html`);
   }
 
-  function handleImageUpload(event: Event) {
+  async function handleImageUpload(event: Event) {
     const file = (event.target as HTMLInputElement).files?.[0];
-    if (!file) return;
+    if (!file || !user) return;
     if (!file.type.startsWith("image/")) return showToast("Format berkas harus foto!");
+    if (file.size > 5 * 1024 * 1024) return showToast("Ukuran foto maksimal 5 MB.");
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const side = Math.min(img.width, img.height);
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 256;
-        canvas.getContext("2d")?.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
-        avatarUrl = canvas.toDataURL("image/jpeg", 0.88);
-      };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
+    const { data: authData } = await supabase.auth.getUser();
+    const uid = authData.user?.id;
+    if (!uid) return showToast("Sesi Supabase tidak ditemukan. Silakan login ulang.");
+
+    avatarUploading = true;
+    try {
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+      const path = `${uid}/avatar.${ext}`;
+      const { error: uploadError } = await supabase.storage.from("santri-avatars").upload(path, file, { upsert: true, contentType: file.type, cacheControl: "3600" });
+      if (uploadError) throw uploadError;
+      const { data: publicData } = supabase.storage.from("santri-avatars").getPublicUrl(path);
+      const photoUrl = `${publicData.publicUrl}?v=${Date.now()}`;
+      const { error: profileError } = await supabase.from("santri_profiles").upsert({ user_id: uid, photo_url: photoUrl, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
+      if (profileError) throw profileError;
+      avatarUrl = photoUrl;
+      localStorage.setItem(`avatar_${user.id}`, photoUrl);
+      showToast("Foto profil berhasil disimpan ke Supabase.");
+    } catch (error: any) {
+      console.error("Gagal mengunggah foto profil:", error);
+      showToast(error?.message || "Foto gagal disimpan.");
+    } finally {
+      avatarUploading = false;
+      (event.target as HTMLInputElement).value = "";
+    }
   }
 
   function saveProfile() {
-    if (!user) return;
-    const namaBaru = editNama.trim();
-    if (!namaBaru) return showToast("Nama santri tidak boleh kosong");
-
-    user = { ...user, username: namaBaru, nama: namaBaru };
-
-    try {
-      localStorage.setItem("user", JSON.stringify(user));
-      if (avatarUrl && user.id) localStorage.setItem(`avatar_${user.id}`, avatarUrl);
-    } catch {
-      return showToast("Memori lokal peramban penuh!");
-    }
-
     isSidebarOpen = false;
-    showToast("Profil berhasil diperbarui ✨");
+    showToast("Foto profil tersimpan.");
   }
+
 </script>
+
+<svelte:head>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet" />
+</svelte:head>
 
 <svelte:window on:keydown={onKeydown} />
 
@@ -804,27 +885,6 @@
       </div>
 
       <div class="topbar-actions">
-        <!-- MODE SIANG / MALAM TOGGLE -->
-        <button
-          class="icon-action-btn theme-toggle-btn"
-          on:click={toggleTheme}
-          title={isDarkMode ? "Beralih ke mode siang" : "Beralih ke mode malam"}
-          aria-label="Ubah tema tampilan"
-        >
-          {#if isDarkMode}
-            <!-- Sun Icon -->
-            <svg class="action-svg sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <circle cx="12" cy="12" r="4" stroke-width="2"/>
-              <path stroke-width="2" stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-            </svg>
-          {:else}
-            <!-- Moon Icon -->
-            <svg class="action-svg moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-            </svg>
-          {/if}
-        </button>
-
         <!-- NOTIFICATION BELL -->
         <div class="notif-anchor">
           <button
@@ -858,7 +918,7 @@
               <div class="notif-scroll-pane">
                 {#if notifications.length === 0}
                   <div class="notif-empty-state">
-                    <span class="empty-icon-bubble">🔔</span>
+                    <span class="empty-icon-bubble material-symbols-rounded">notifications</span>
                     <p class="empty-title">Tidak ada notifikasi baru</p>
                     <small>Semua maklumat dari pondok akan tampil di sini</small>
                   </div>
@@ -886,9 +946,9 @@
   <main class="app-main-content">
     {#if message}
       <div class="banner-alert" role="alert">
-        <span class="alert-icon">⚠️</span>
+        <span class="alert-icon material-symbols-rounded">warning</span>
         <div class="alert-text">{message}</div>
-        <button class="alert-close" on:click={() => (message = "")}>✕</button>
+        <button class="alert-close material-symbols-rounded" aria-label="Tutup" on:click={() => (message = "")}>close</button>
       </div>
     {/if}
 
@@ -911,11 +971,11 @@
 
               <div class="balance-actions-toolbar">
                 <button class="balance-quick-btn" on:click={() => (showTransferModal = true)}>
-                  <span class="quick-icon">⚡</span>
+                  <span class="quick-icon material-symbols-rounded">bolt</span>
                   <span>Top Up SPP / Jajan</span>
                 </button>
                 <button class="balance-quick-btn btn-secondary-action" on:click={() => switchSection("barcode")}>
-                  <span class="quick-icon">🪪</span>
+                  <span class="quick-icon material-symbols-rounded">badge</span>
                   <span>Kartu QR Ustadz</span>
                 </button>
               </div>
@@ -929,14 +989,14 @@
             <h3 class="card-mini-title">Arus Kas Pekan Ini</h3>
             <div class="quick-cashflow-grid">
               <div class="cash-stat-card in-card">
-                <div class="stat-indicator in">↗</div>
+                <div class="stat-indicator in material-symbols-rounded">trending_up</div>
                 <div class="stat-meta">
                   <span class="stat-meta-label">Total Kiriman</span>
                   <span class="stat-meta-val text-blue">+Rp {formatRupiah(totalPemasukan)}</span>
                 </div>
               </div>
               <div class="cash-stat-card out-card">
-                <div class="stat-indicator out">↘</div>
+                <div class="stat-indicator out material-symbols-rounded">trending_down</div>
                 <div class="stat-meta">
                   <span class="stat-meta-label">Total Belanja</span>
                   <span class="stat-meta-val text-rose">-Rp {formatRupiah(totalPengeluaran)}</span>
@@ -952,14 +1012,14 @@
           <section class="card-glass services-section">
             <div class="section-title-wrap">
               <h3>Layanan Akademik & Pondok</h3>
-              <span class="badge-subtle">10 Fitur Terintegrasi</span>
+              <span class="badge-subtle">11 Fitur Terintegrasi</span>
             </div>
 
             <div class="services-app-grid">
               {#each menuItems as item}
                 <button class="service-app-tile" on:click={() => openMenu(item)}>
                   <div class="app-icon-pod tone-{item.tone}">
-                    <span>{item.icon}</span>
+                    <span class="material-symbols-rounded">{item.icon}</span>
                     {#if item.section === "pengumuman" && unreadPengumuman > 0}
                       <span class="service-pulse-dot" aria-label="Ada maklumat baru"></span>
                     {/if}
@@ -982,14 +1042,14 @@
                 <div class="skeleton-shimmer">Memuat riwayat transaksi...</div>
               {:else if entries.length === 0}
                 <div class="empty-state-card">
-                  <span class="empty-ico">💸</span>
+                  <span class="empty-ico material-symbols-rounded">payments</span>
                   <p>Belum ada rekaman transaksi santri.</p>
                 </div>
               {:else}
                 {#each entries.slice(0, 4) as item (item.id)}
                   <div class="tx-card-row">
-                    <div class="tx-badge {item.kind === 'pemasukan' ? 'tx-badge-in' : 'tx-badge-out'}">
-                      {item.kind === "pemasukan" ? "↙" : "↗"}
+                    <div class="tx-badge {item.kind === 'pemasukan' ? 'tx-badge-in' : 'tx-badge-out'} material-symbols-rounded" aria-hidden="true">
+                      {item.kind === "pemasukan" ? "south_west" : "north_east"}
                     </div>
                     <div class="tx-details">
                       <div class="tx-name">{item.name}</div>
@@ -1057,7 +1117,7 @@
             <h2 class="page-title">Iuran Bulanan (SPP)</h2>
             <p class="page-subtitle">Informasi status pembiayaan santri tahun akademik {currentYear}.</p>
           </div>
-          <button class="btn-modern-primary" on:click={() => (showTransferModal = true)}>⚡ Bayar / Transfer</button>
+          <button class="btn-modern-primary" on:click={() => (showTransferModal = true)}><span class="material-symbols-rounded">bolt</span> Bayar / Transfer</button>
         </div>
 
         <div class="spp-overview-grid">
@@ -1077,6 +1137,11 @@
           <button class="seg-btn" class:active={sppTab === "lunas"} on:click={() => (sppTab = "lunas")}>Lunas ({sppLunas.length})</button>
         </div>
 
+        <div class="search-line">
+          <span aria-hidden="true">⌕</span>
+          <input bind:value={sppSearch} type="search" placeholder="Cari bulan, tahun, atau status SPP..." aria-label="Cari pembayaran SPP" />
+          {#if sppSearch}<button type="button" on:click={() => (sppSearch = "")}>Hapus</button>{/if}
+        </div>
         <div class="spp-cards-stream">
           {#if loadingSPP}
             <div class="skeleton-shimmer">Sinkronisasi data tagihan SPP...</div>
@@ -1089,7 +1154,12 @@
                   <div class="spp-title">{item.bulan} {item.tahun}</div>
                   <div class="spp-due-date">
                     {#if item.status === "lunas"}
-                      <span class="badge-status-paid">✓ Terverifikasi Lunas</span>
+                      <span class="badge-status-paid"><span class="material-symbols-rounded">check_circle</span> Terverifikasi Lunas</span>
+                      {#if item.detail}
+                        <small class="spp-payment-detail">Waktu: {formatTanggalJam(item.detail.paid_at)} · Nominal: Rp {formatRupiah(item.detail.amount || 0)} · Keterangan: {item.detail.description || "Pembayaran SPP"}</small>
+                      {:else}
+                        <small class="spp-payment-detail">Rincian waktu dan keterangan belum dicatat oleh admin.</small>
+                      {/if}
                     {:else}
                       <span class="badge-status-unpaid">⏳ Jatuh Tempo: {item.jatuh_tempo}</span>
                     {/if}
@@ -1110,10 +1180,10 @@
       <div class="card-glass page-box">
         <div class="segmented-control-bar">
           <button class="seg-btn" class:active={keuanganTab === "pemasukan"} on:click={() => (keuanganTab = "pemasukan")}>
-            💰 Pemasukan (Kiriman)
+            <span class="material-symbols-rounded">trending_up</span> Pemasukan (Kiriman)
           </button>
           <button class="seg-btn" class:active={keuanganTab === "pengeluaran"} on:click={() => (keuanganTab = "pengeluaran")}>
-            💸 Pengeluaran (Belanja)
+            <span class="material-symbols-rounded">trending_down</span> Pengeluaran (Belanja)
           </button>
         </div>
 
@@ -1123,37 +1193,32 @@
             <p class="page-subtitle">Rekam jejak keuangan pribadi santri secara real-time.</p>
           </div>
           <button class="btn-export-pill" on:click={() => exportCSV(activeEntries, keuanganTab)}>
-            📥 Unduh CSV
+            <span class="material-symbols-rounded">download</span> Unduh CSV
           </button>
         </div>
 
-        <div class="table-responsive-box">
-          <table class="glass-table">
-            <thead>
-              <tr>
-                <th>Deskripsi Transaksi</th>
-                <th>Tanggal</th>
-                <th class="text-right">Nominal</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#if loadingEntries}
-                <tr><td colspan="3" class="text-center-padded">Sinkronisasi data...</td></tr>
-              {:else if activeEntries.length === 0}
-                <tr><td colspan="3" class="text-center-padded">Belum ada riwayat {keuanganTab}.</td></tr>
-              {:else}
-                {#each activeEntries as item (item.id)}
-                  <tr>
-                    <td class="font-bold">{item.name}</td>
-                    <td class="text-dim">{item.date}</td>
-                    <td class="text-right font-bold {keuanganTab === 'pemasukan' ? 'text-blue' : 'text-rose'}">
-                      {keuanganTab === "pemasukan" ? "+" : "-"} Rp {formatRupiah(item.amount)}
-                    </td>
-                  </tr>
-                {/each}
-              {/if}
-            </tbody>
-          </table>
+        <div class="search-line">
+          <span aria-hidden="true">⌕</span>
+          <input bind:value={keuanganSearch} type="search" placeholder="Cari keterangan, tanggal, atau nominal..." aria-label="Cari transaksi keuangan" />
+          {#if keuanganSearch}<button type="button" on:click={() => (keuanganSearch = "")}>Hapus</button>{/if}
+        </div>
+        <div class="finance-list">
+          {#if loadingEntries}
+            <div class="text-center-padded">Sinkronisasi data...</div>
+          {:else if searchedEntries.length === 0}
+            <div class="text-center-padded">Tidak ada transaksi yang cocok.</div>
+          {:else}
+            {#each searchedEntries as item (item.id)}
+              <article class="finance-row">
+                <div class="finance-row-main">
+                  <strong>{item.name || "Transaksi"}</strong>
+                  <span>{formatTanggalJam(item.created_at || item.date)}</span>
+                  <small>Keterangan: {item.name || "-"}</small>
+                </div>
+                <strong class="finance-amount {keuanganTab === 'pemasukan' ? 'text-blue' : 'text-rose'}">{keuanganTab === "pemasukan" ? "+" : "-"} Rp {formatRupiah(item.amount)}</strong>
+              </article>
+            {/each}
+          {/if}
         </div>
 
         <div class="recap-total-strip {keuanganTab === 'pemasukan' ? 'bg-blue-glass' : 'bg-rose-glass'}">
@@ -1191,7 +1256,7 @@
             <h2 class="page-title">Maklumat & Warta Pesantren</h2>
             <p class="page-subtitle">Informasi resmi langsung dari sekretariat kepengurusan santri.</p>
           </div>
-          <button class="btn-refresh-pill" on:click={loadPengumuman}>🔄 Perbarui</button>
+          <button class="btn-refresh-pill" on:click={loadPengumuman}><span class="material-symbols-rounded">refresh</span> Perbarui</button>
         </div>
 
         {#if loadingPengumuman}
@@ -1202,7 +1267,7 @@
           <div class="announcement-stream">
             {#each pengumumanList as item (item.id)}
               <article class="announcement-glass-card">
-                <div class="announcement-date">🗓️ {formatTanggal(item.created_at)}</div>
+                <div class="announcement-date"><span class="material-symbols-rounded">calendar_month</span> {formatTanggal(item.created_at)}</div>
                 <h3 class="announcement-heading">{item.title}</h3>
                 <p class="announcement-body">{item.content}</p>
               </article>
@@ -1226,7 +1291,7 @@
               <option value={2}>Semester 2 (Genap)</option>
             </select>
             <button class="btn-export-pill" on:click={downloadRaport} disabled={loadingNilai || nilaiList.length === 0}>
-              📄 Raport Resmi
+              <span class="material-symbols-rounded">description</span> Raport Resmi
             </button>
           </div>
         </div>
@@ -1279,7 +1344,7 @@
         <div class="achievement-stream">
           {#each prestasiList as item}
             <div class="achievement-glass-card">
-              <div class="trophy-badge">🏆</div>
+              <div class="trophy-badge material-symbols-rounded">emoji_events</div>
               <div class="achievement-meta">
                 <h4 class="achievement-header">{item.judul}</h4>
                 <p class="achievement-level">{item.tingkat} • Tahun {item.tahun}</p>
@@ -1400,6 +1465,30 @@
       </div>
     {/if}
 
+    <!-- SECTION: PERATURAN PONDOK -->
+    {#if activeSection === "peraturan"}
+      <div class="card-glass page-box rules-page">
+        <div class="page-header-block">
+          <div>
+            <h2 class="page-title">Peraturan Santri Pondok Daarulhikam</h2>
+            <p class="page-subtitle">Pedoman adab, kedisiplinan, kebersihan, dan kegiatan santri.</p>
+          </div>
+          <span class="rules-mark"><span class="material-symbols-rounded">gavel</span> Tata Tertib</span>
+        </div>
+        <div class="rules-list">
+          <article><b>01 · Ibadah berjamaah</b><p>Santri mengikuti shalat berjamaah dan kegiatan ibadah sesuai jadwal pondok.</p></article>
+          <article><b>02 · Adab kepada pengasuh dan sesama</b><p>Menjaga sopan santun, menghormati pengasuh, ustadz, pengurus, tamu, dan sesama santri.</p></article>
+          <article><b>03 · Disiplin waktu</b><p>Hadir tepat waktu dalam kegiatan belajar, halaqah, piket, dan agenda pondok.</p></article>
+          <article><b>04 · Kebersihan lingkungan</b><p>Menjaga kebersihan kamar, kelas, masjid, kamar mandi, serta membuang sampah pada tempatnya.</p></article>
+          <article><b>05 · Ketertiban dan keamanan</b><p>Menjaga fasilitas pondok, tidak mengambil barang milik orang lain, dan mengikuti arahan pengurus.</p></article>
+          <article><b>06 · Izin keluar pondok</b><p>Meminta izin kepada pengurus atau pihak yang berwenang sebelum meninggalkan area pondok.</p></article>
+          <article><b>07 · Penggunaan gawai</b><p>Menggunakan perangkat elektronik sesuai waktu dan ketentuan yang ditetapkan pondok.</p></article>
+          <article><b>08 · Menjaga nama baik pondok</b><p>Menjaga perilaku di dalam maupun di luar lingkungan pondok serta menggunakan media sosial secara bertanggung jawab.</p></article>
+        </div>
+        <p class="rules-footnote">Catatan: daftar ini merupakan rancangan umum. Sesuaikan dengan tata tertib resmi Pondok Pesantren Daarulhikam yang ditetapkan pengasuh.</p>
+      </div>
+    {/if}
+
     <!-- SECTION: BARCODE / DIGITAL ID -->
     {#if activeSection === "barcode"}
       <div class="card-glass page-box text-center">
@@ -1447,7 +1536,7 @@
           </div>
 
           <div class="qr-security-footer">
-            <span class="verified-icon">🛡️</span>
+            <span class="verified-icon material-symbols-rounded">verified_user</span>
             <span>QR Terhubung Otomatis ke Sistem Scanner Ustadz</span>
           </div>
         </div>
@@ -1501,31 +1590,21 @@
         <div class="sheet-pill-handle"></div>
         <div class="sheet-panel-header">
           <h3>Pengaturan & Akses</h3>
-          <button class="btn-close-circle" on:click={() => (showSettings = false)}>✕</button>
+          <button class="btn-close-circle material-symbols-rounded" aria-label="Tutup" on:click={() => (showSettings = false)}>close</button>
         </div>
 
         <div class="sheet-options-stack">
-          <!-- THEME SWITCH TILE DI MODAL -->
-          <button class="sheet-option-item" on:click={toggleTheme}>
-            <span class="sheet-opt-icon">{isDarkMode ? "☀️" : "🌙"}</span>
-            <div class="sheet-opt-text">
-              <strong>Tampilan Aplikasi</strong>
-              <small>Saat ini: Mode {isDarkMode ? "Malam (Dark)" : "Siang (Light)"}</small>
-            </div>
-            <span class="sheet-arrow">›</span>
-          </button>
-
           <button class="sheet-option-item" on:click={openEditProfile}>
-            <span class="sheet-opt-icon">👤</span>
+            <span class="sheet-opt-icon material-symbols-rounded">account_circle</span>
             <div class="sheet-opt-text">
-              <strong>Edit Akun Santri</strong>
-              <small>Perbarui nama santri dan foto profil</small>
+              <strong>Foto Profil</strong>
+              <small>Ubah foto profil akun santri</small>
             </div>
             <span class="sheet-arrow">›</span>
           </button>
 
           <button class="sheet-option-item" on:click={() => { markAllRead(); showToast("Semua maklumat ditandai dibaca"); }}>
-            <span class="sheet-opt-icon">🔔</span>
+            <span class="sheet-opt-icon material-symbols-rounded">notifications</span>
             <div class="sheet-opt-text">
               <strong>Pembersihan Notifikasi</strong>
               <small>{unreadCount > 0 ? `${unreadCount} belum dibaca` : "Semua sudah dibaca"}</small>
@@ -1534,7 +1613,7 @@
           </button>
 
           <button class="sheet-option-item" on:click={openTopUp}>
-            <span class="sheet-opt-icon">💳</span>
+            <span class="sheet-opt-icon material-symbols-rounded">account_balance</span>
             <div class="sheet-opt-text">
               <strong>Nomor Rekening Pondok</strong>
               <small>Rekening resmi BSI & BRI pesantren</small>
@@ -1543,7 +1622,7 @@
           </button>
 
           <button class="sheet-option-item danger" on:click={logout}>
-            <span class="sheet-opt-icon">🚪</span>
+            <span class="sheet-opt-icon material-symbols-rounded">logout</span>
             <div class="sheet-opt-text">
               <strong>Keluar dari Aplikasi</strong>
               <small>Akhiri sesi santri di perangkat ini</small>
@@ -1561,7 +1640,7 @@
       <div class="drawer-glass-content" role="dialog" aria-modal="true" on:click|stopPropagation>
         <div class="drawer-header">
           <h3>Profil Santri</h3>
-          <button class="btn-close-circle" on:click={() => (isSidebarOpen = false)}>✕</button>
+          <button class="btn-close-circle material-symbols-rounded" aria-label="Tutup" on:click={() => (isSidebarOpen = false)}>close</button>
         </div>
 
         <div class="drawer-profile-uploader">
@@ -1572,15 +1651,6 @@
               <span class="avatar-lg-text">{initial}</span>
             {/if}
           </div>
-          <label for="file-avatar-upload" class="btn-file-trigger">
-            📷 Ganti Foto
-            <input type="file" id="file-avatar-upload" accept="image/*" on:change={handleImageUpload} style="display:none;" />
-          </label>
-        </div>
-
-        <div class="input-form-group">
-          <label for="txt-nama-santri">Nama Lengkap Santri</label>
-          <input id="txt-nama-santri" type="text" class="input-modern" bind:value={editNama} placeholder="Ketik nama lengkap..." />
         </div>
 
         <div class="input-form-group">
@@ -1588,7 +1658,8 @@
           <div class="input-static-val">{kelasLabel}</div>
         </div>
 
-        <button class="btn-action-primary" on:click={saveProfile}>Simpan Pembaruan</button>
+        <p class="profile-photo-note">Foto profil hanya dapat diubah oleh akun santri yang sedang masuk.</p>
+        <button class="btn-action-primary" on:click={saveProfile}>Selesai</button>
       </div>
     </div>
   {/if}
@@ -1599,11 +1670,11 @@
       <div class="modal-glass-box" role="dialog" aria-modal="true" on:click|stopPropagation>
         <div class="sheet-panel-header">
           <h3>Pembayaran & Transfer</h3>
-          <button class="btn-close-circle" on:click={() => (showTransferModal = false)}>✕</button>
+          <button class="btn-close-circle material-symbols-rounded" aria-label="Tutup" on:click={() => (showTransferModal = false)}>close</button>
         </div>
 
         <div class="student-ref-banner">
-          <div class="ref-icon">🪪</div>
+          <div class="ref-icon material-symbols-rounded">badge</div>
           <div class="ref-body">
             <span>Referensi Identitas Santri</span>
             <strong>{displayName}</strong>
@@ -1627,7 +1698,7 @@
               </div>
               <div class="bank-digits-row">
                 <span class="digits-number">{rek.nomor}</span>
-                <button class="btn-copy-chip" on:click={() => copyRekening(rek.nomor)}>📋 Salin</button>
+                <button class="btn-copy-chip" on:click={() => copyRekening(rek.nomor)}><span class="material-symbols-rounded">content_copy</span> Salin</button>
               </div>
             </div>
           {/each}
@@ -2780,4 +2851,33 @@
     .dock-label { display: none; }
     .dock-btn.is-active .dock-label { display: inline-block; }
   }
+
+  /* ===== PEMBARUAN TAMPILAN: PUTIH, FULL WIDTH, TANPA GARIS PEMISAH ===== */
+  :global(html.dark), .modern-app.dark { color-scheme: light; }
+  .modern-app { background: #f7f9fc !important; color: #172033 !important; }
+  .modern-app .card-glass { background: #fff; border: 0; box-shadow: 0 8px 28px rgba(15, 23, 42, .045); }
+  .modern-app .table-responsive-box { border: 0; }
+  .modern-app .glass-table th, .modern-app .glass-table td { border: 0 !important; }
+  .modern-app .glass-table tbody tr { border: 0 !important; }
+  .modern-app .spp-cards-stream { gap: 0; }
+  .modern-app .spp-entry-card { border: 0 !important; border-bottom: 0 !important; border-radius: 0; box-shadow: none; background: transparent; padding: 18px 4px; }
+  .search-line { display:flex; align-items:center; gap:10px; margin:18px 0; padding:12px 15px; border:1px solid #e6ebf2; border-radius:14px; background:#fff; color:#64748b; }
+  .search-line input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:#172033; font:inherit; }
+  .search-line button { border:0; background:#eff6ff; color:#1d4ed8; border-radius:8px; padding:7px 10px; cursor:pointer; font-weight:700; }
+  .finance-list { width:100%; }
+  .spp-payment-detail { display:block; margin-top:7px; color:#64748b; font-size:.76rem; line-height:1.5; }
+  .finance-row { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:18px 4px; border:0; border-bottom:0; background:transparent; }
+  .finance-row-main { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .finance-row-main strong { color:#172033; font-size:.94rem; }
+  .finance-row-main span, .finance-row-main small { color:#64748b; font-size:.78rem; }
+  .finance-amount { white-space:nowrap; font-size:.9rem; }
+  .profile-photo-note { color:#64748b; font-size:.78rem; line-height:1.5; margin:0 0 16px; }
+  .rules-mark { background:#eff6ff; color:#1d4ed8; border-radius:999px; padding:8px 13px; font-size:.78rem; font-weight:800; white-space:nowrap; }
+  .rules-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 28px; }
+  .rules-list article { padding:17px 0; border:0; }
+  .rules-list b { color:#1d4ed8; font-size:.9rem; }
+  .rules-list p { color:#64748b; font-size:.83rem; line-height:1.65; margin:7px 0 0; }
+  .rules-footnote { color:#64748b; font-size:.76rem; line-height:1.5; margin-top:14px; }
+  @media(max-width:650px) { .finance-row { align-items:flex-start; flex-direction:column; gap:9px; } .rules-list { grid-template-columns:1fr; } .rules-mark { display:none; } }
+
 </style>
