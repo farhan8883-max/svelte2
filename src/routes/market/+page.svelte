@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { supabase } from "$lib/supabaseClient";
   import { goto } from "$app/navigation";
 
@@ -17,7 +17,26 @@
     username: string;
     email: string;
     role: "admin" | "santri";
+    full_name?: string | null;
+    nama_lengkap?: string | null;
+    avatar_url?: string | null;
+    photo_url?: string | null;
+    foto?: string | null;
+    [key: string]: unknown;
   }
+
+  interface ReceiptData {
+    santri: User;
+    items: CartItem[];
+    total: number;
+    balanceBefore: number;
+    balanceAfter: number;
+    timestamp: string;
+  }
+
+  interface DetectedCode { rawValue?: string }
+  interface QRDetector { detect(source: HTMLVideoElement): Promise<DetectedCode[]> }
+  interface QRDetectorConstructor { new(options?: { formats?: string[] }): QRDetector }
 
   interface Entry {
     id?: number;
@@ -110,6 +129,19 @@
 
   let balanceCache = new Map<string, number>();
   let balanceRequestId = 0;
+
+  // Scanner QR memakai BarcodeDetector bawaan browser Chromium (tanpa QR baru).
+  let showScanner = false;
+  let scannerVideo: HTMLVideoElement | undefined;
+  let scannerStream: MediaStream | null = null;
+  let scannerTimer: number | null = null;
+  let scannerBusy = false;
+  let scannerMessage = "Arahkan kamera ke QR Code santri.";
+  let scanOrigin: "market" | "checkout" = "checkout";
+  let scannedSantri: User | null = null;
+  let receipt: ReceiptData | null = null;
+  let transactionBusy = false;
+  let lastCheckoutKey = "";
 
   function getJakartaDate(): string {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -371,18 +403,27 @@
   }
 
   async function loadUsers() {
-    const { data, error } = await supabase
+    // Coba kolom foto profil umum; bila belum ada di skema lama, gunakan kolom dasar.
+    let result = await supabase
       .from("users")
-      .select("id,username,email,role")
+      .select("id,username,email,role,full_name,avatar_url")
       .eq("role", "santri")
       .order("username");
 
-    if (error) {
-      console.error(error.message);
+    if (result.error) {
+      result = await supabase
+        .from("users")
+        .select("id,username,email,role,full_name")
+        .eq("role", "santri")
+        .order("username");
+    }
+
+    if (result.error) {
+      console.error(result.error.message);
       return;
     }
 
-    users = (data || []) as User[];
+    users = (result.data || []) as User[];
   }
 
   async function loadUserBalance(
@@ -450,15 +491,145 @@
     await loadUserBalance(userId);
   }
 
+  function normalizeQrUserId(raw: string): string {
+    const value = String(raw || "").trim();
+    if (!value) return "";
+
+    // Mendukung payload SANTRI-<id>, QR-<id>, ID numerik, dan JSON lama.
+    try {
+      const parsed = JSON.parse(value) as Record<string, unknown>;
+      const candidate = parsed.user_id ?? parsed.userId ?? parsed.id ?? parsed.santri_id;
+      if (candidate !== undefined && candidate !== null) return String(candidate).trim();
+    } catch { /* QR bukan JSON; lanjutkan format teks. */ }
+
+    const match = value.match(/^(?:SANTRI|QR)[-_ ](.+)$/i);
+    return (match ? match[1] : value).trim();
+  }
+
+  async function stopScanner() {
+    if (scannerTimer !== null) {
+      window.clearTimeout(scannerTimer);
+      scannerTimer = null;
+    }
+    scannerStream?.getTracks().forEach((track) => track.stop());
+    scannerStream = null;
+    if (scannerVideo) scannerVideo.srcObject = null;
+    scannerBusy = false;
+  }
+
+  async function closeScanner() {
+    showScanner = false;
+    await stopScanner();
+  }
+
+  async function openScanner(origin: "market" | "checkout") {
+    scanOrigin = origin;
+    scannerMessage = "Meminta izin kamera...";
+    showScanner = true;
+    await tick();
+
+    const Detector = (window as unknown as { BarcodeDetector?: QRDetectorConstructor }).BarcodeDetector;
+    if (!Detector) {
+      scannerMessage = "Browser ini belum mendukung pemindai QR bawaan. Gunakan Chrome terbaru di HP atau laptop.";
+      return;
+    }
+
+    try {
+      scannerStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      if (!showScanner) {
+        await stopScanner();
+        return;
+      }
+      if (!scannerVideo) throw new Error("Elemen kamera tidak tersedia.");
+      scannerVideo.srcObject = scannerStream;
+      await scannerVideo.play();
+      const detector = new Detector({ formats: ["qr_code"] });
+      scannerMessage = "Arahkan QR santri ke dalam bingkai.";
+
+      const scanFrame = async () => {
+        if (!showScanner || !scannerVideo || scannerBusy) return;
+        try {
+          const codes = await detector.detect(scannerVideo);
+          const raw = codes.find((code) => code.rawValue)?.rawValue;
+          if (raw) {
+            scannerBusy = true;
+            await stopScanner();
+            await findSantriFromQr(raw);
+            return;
+          }
+        } catch (error) {
+          console.warn("Pemindaian QR:", error);
+        }
+        if (showScanner) scannerTimer = window.setTimeout(scanFrame, 180);
+      };
+      scannerTimer = window.setTimeout(scanFrame, 180);
+    } catch (error) {
+      console.error(error);
+      scannerMessage = "Kamera tidak dapat dibuka. Izinkan akses kamera dan pastikan situs menggunakan HTTPS.";
+      await stopScanner();
+    }
+  }
+
+  async function findSantriFromQr(raw: string) {
+    const userId = normalizeQrUserId(raw);
+    if (!userId) {
+      alert("Barcode tidak ditemukan.");
+      return;
+    }
+
+    try {
+      let lookup = await supabase
+        .from("users")
+        .select("id,username,email,role,full_name,avatar_url")
+        .eq("id", userId)
+        .eq("role", "santri")
+        .maybeSingle();
+
+      if (lookup.error) {
+        lookup = await supabase
+          .from("users")
+          .select("id,username,email,role,full_name")
+          .eq("id", userId)
+          .eq("role", "santri")
+          .maybeSingle();
+      }
+
+      if (lookup.error || !lookup.data) {
+        alert("Barcode tidak ditemukan. Pastikan QR merupakan barcode santri Daarulhikam.");
+        return;
+      }
+
+      const santri = lookup.data as User;
+      scannedSantri = santri;
+      selectedUser = String(santri.id);
+      userSearch = santri.username || "";
+      await loadUserBalance(String(santri.id), true);
+      showScanner = false;
+
+      if (scanOrigin === "market") {
+        if (cart.length) showCheckout = true;
+        else alert(`QR berhasil dibaca: ${santri.full_name || santri.nama_lengkap || santri.username}. Tambahkan barang ke keranjang untuk memulai pembayaran.`);
+      }
+    } catch (error) {
+      console.error(error);
+      alert("Gagal mencari data santri. Periksa koneksi Supabase.");
+    }
+  }
+
   function openCheckout() {
     if (!cart.length) {
       alert("Keranjang masih kosong");
       return;
     }
 
-    selectedUser = "";
-    selectedUserBalance = 0;
-    userSearch = "";
+    if (!scannedSantri) {
+      selectedUser = "";
+      selectedUserBalance = 0;
+      userSearch = "";
+    }
     balanceRequestId += 1;
     showCheckout = true;
   }
@@ -469,188 +640,140 @@
     selectedUser = "";
     selectedUserBalance = 0;
     userSearch = "";
+    scannedSantri = null;
     balanceRequestId += 1;
   }
 
   async function checkout() {
-    if (loading) return;
+    if (loading || transactionBusy) return;
+    if (!selectedUser) return alert("Scan QR atau pilih santri terlebih dahulu.");
+    if (!cart.length) return alert("Keranjang kosong.");
 
-    if (!selectedUser) {
-      alert("Pilih santri terlebih dahulu");
-      return;
-    }
+    const santri = users.find((user) => String(user.id) === String(selectedUser)) || scannedSantri;
+    if (!santri) return alert("Data santri tidak ditemukan.");
 
-    if (!cart.length) {
-      alert("Keranjang kosong");
-      return;
-    }
+    const checkoutKey = `${santri.id}:${cart.map((item) => `${item.product.id}x${item.qty}`).sort().join(",")}:${cartTotal}`;
+    if (lastCheckoutKey === checkoutKey) return alert("Transaksi ini sudah diproses. Gunakan Transaksi Baru untuk pembayaran berikutnya.");
 
     loading = true;
+    transactionBusy = true;
+    const itemsSnapshot = cart.map((item) => ({ product: { ...item.product }, qty: item.qty }));
+    const total = itemsSnapshot.reduce((sum, item) => sum + Number(item.product.price) * item.qty, 0);
+    const updatedStocks: Array<{ id: number; oldStock: number; newStock: number }> = [];
 
     try {
-      const santri = users.find(
-        (user) => String(user.id) === String(selectedUser)
-      );
+      // Selalu baca saldo langsung dari database sebelum pembayaran.
+      const saldo = await loadUserBalance(String(santri.id), true);
+      if (saldo === null) throw new Error("Gagal mengambil saldo santri.");
+      if (saldo < total) throw new Error(`Saldo tidak mencukupi. Saldo Rp ${formatRupiah(saldo)}, total Rp ${formatRupiah(total)}.`);
 
-      if (!santri) {
-        alert("Santri tidak ditemukan");
-        return;
-      }
-
-      const saldo = await loadUserBalance(selectedUser, true);
-      if (saldo === null) {
-        alert("Gagal mengambil saldo santri");
-        return;
-      }
-
-      const productIds = cart.map((item) => item.product.id);
-
+      const productIds = itemsSnapshot.map((item) => item.product.id);
       const { data: latestProducts, error: stockReadError } = await supabase
         .from("products")
         .select("id,name,price,stock,image")
         .in("id", productIds);
+      if (stockReadError) throw stockReadError;
 
-      if (stockReadError) {
-        alert(stockReadError.message);
-        return;
+      const latestById = new Map((latestProducts || []).map((product) => [Number(product.id), product as Product]));
+      for (const item of itemsSnapshot) {
+        const latest = latestById.get(item.product.id);
+        if (!latest) throw new Error(`Produk ${item.product.name} tidak ditemukan.`);
+        if (!Number.isFinite(Number(latest.stock)) || Number(latest.stock) < item.qty) {
+          throw new Error(`Stok ${latest.name} tidak mencukupi. Silakan perbarui keranjang.`);
+        }
+        if (Number(latest.price) !== Number(item.product.price)) {
+          throw new Error(`Harga ${latest.name} berubah. Muat ulang produk sebelum membayar.`);
+        }
       }
 
-      const latestById = new Map(
-        (latestProducts || []).map((product) => [
-          Number(product.id),
-          product as Product
-        ])
-      );
-
-      for (const item of cart) {
-        const latest = latestById.get(item.product.id);
-
-        if (!latest) {
-          alert(`Produk ${item.product.name} tidak ditemukan`);
-          return;
-        }
-
-        if (Number(latest.stock) < item.qty) {
-          alert(`Stock ${latest.name} tidak cukup`);
-          return;
-        }
+      // Kurangi stok secara bersyarat (compare-and-set) agar stok yang berubah tidak tertimpa.
+      for (const item of itemsSnapshot) {
+        const latest = latestById.get(item.product.id)!;
+        const oldStock = Number(latest.stock);
+        const newStock = oldStock - item.qty;
+        const { data: updated, error } = await supabase
+          .from("products")
+          .update({ stock: newStock })
+          .eq("id", item.product.id)
+          .eq("stock", oldStock)
+          .select("id,stock")
+          .maybeSingle();
+        if (error) throw error;
+        if (!updated) throw new Error(`Stok ${latest.name} baru saja berubah. Silakan ulangi pembayaran.`);
+        updatedStocks.push({ id: item.product.id, oldStock, newStock });
       }
 
       const purchaseDate = todayDate();
-
-      const entryRows = cart.map((item) => ({
+      const entryRows = itemsSnapshot.map((item) => ({
         name: `Beli ${item.product.name} x${item.qty}`,
         amount: Number(item.product.price) * item.qty,
         kind: "pengeluaran" as const,
         user_id: santri.id,
         date: purchaseDate
       }));
+      const { error: entryError } = await supabase.from("entries").insert(entryRows);
+      if (entryError) throw entryError;
 
-      const { data: insertedEntries, error: entryError } = await supabase
-        .from("entries")
-        .insert(entryRows)
-        .select("id");
-
-      if (entryError) {
-        alert(entryError.message);
-        return;
-      }
-
-      const insertedIds = (insertedEntries || [])
-        .map((entry) => entry.id)
-        .filter(Boolean);
-
-      const stockResults = await Promise.all(
-        cart.map(async (item) => {
-          const latest = latestById.get(item.product.id);
-          if (!latest) return { ok: false, message: "Produk tidak ditemukan" };
-
-          const newStock = Number(latest.stock) - item.qty;
-
-          const { data: updated, error } = await supabase
-            .from("products")
-            .update({ stock: newStock })
-            .eq("id", item.product.id)
-            .eq("stock", Number(latest.stock))
-            .select("id,stock")
-            .maybeSingle();
-
-          if (error) {
-            return {
-              ok: false,
-              message: `Gagal mengubah stock ${latest.name}: ${error.message}`
-            };
-          }
-
-          if (!updated) {
-            return {
-              ok: false,
-              message: `Stock ${latest.name} baru saja berubah. Silakan coba lagi.`
-            };
-          }
-
-          return {
-            ok: true,
-            productId: item.product.id,
-            previousStock: Number(latest.stock)
-          };
-        })
-      );
-
-      const failed = stockResults.find((result) => !result.ok);
-
-      if (failed) {
-        if (insertedIds.length) {
-          await supabase.from("entries").delete().in("id", insertedIds);
-        }
-
-        for (const result of stockResults) {
-          if (
-            result.ok &&
-            result.productId !== undefined &&
-            result.previousStock !== undefined
-          ) {
-            const qty =
-              cart.find((item) => item.product.id === result.productId)?.qty || 0;
-
-            await supabase
-              .from("products")
-              .update({ stock: result.previousStock })
-              .eq("id", result.productId)
-              .eq("stock", result.previousStock - qty);
-          }
-        }
-
-        alert(failed.message);
-        await loadProducts();
-        return;
-      }
-
-      balanceCache = new Map(balanceCache).set(
-        selectedUser,
-        saldo - cartTotal
-      );
+      const balanceAfter = saldo - total;
+      balanceCache = new Map(balanceCache).set(String(santri.id), balanceAfter);
+      lastCheckoutKey = checkoutKey;
+      receipt = {
+        santri,
+        items: itemsSnapshot,
+        total,
+        balanceBefore: saldo,
+        balanceAfter,
+        timestamp: new Date().toISOString()
+      };
 
       cart = [];
       selectedUser = "";
       selectedUserBalance = 0;
+      scannedSantri = null;
       showCheckout = false;
       showCart = false;
-
-      await Promise.all([
-        loadProducts(),
-        loadHistory(),
-        loadFinanceEntries()
-      ]);
-
-      activeSection = "history";
-      alert(`Pembayaran berhasil untuk ${santri.username}`);
+      showReceipt = true;
+      await Promise.all([loadProducts(), loadHistory(), loadFinanceEntries()]);
     } catch (error) {
-      console.error(error);
-      alert("Terjadi kesalahan saat checkout");
+      console.error("Checkout gagal:", error);
+      // Kompensasi jika salah satu langkah gagal. Untuk transaksi multi-perangkat,
+      // RPC database tetap disarankan agar stok dan entries benar-benar atomik.
+      for (const item of [...updatedStocks].reverse()) {
+        await supabase.from("products").update({ stock: item.oldStock })
+          .eq("id", item.id).eq("stock", item.newStock);
+      }
+      balanceCache.delete(String(santri.id));
+      await loadProducts();
+      alert(error instanceof Error ? error.message : "Terjadi kesalahan saat checkout.");
     } finally {
       loading = false;
+      transactionBusy = false;
     }
+  }
+
+  let showReceipt = false;
+
+  function startNewTransaction() {
+    receipt = null;
+    showReceipt = false;
+    lastCheckoutKey = "";
+    cart = [];
+    selectedUser = "";
+    selectedUserBalance = 0;
+    scannedSantri = null;
+    activeSection = "market";
+  }
+
+  function printReceipt() {
+    if (!receipt) return;
+    const printWindow = window.open("", "_blank", "width=420,height=720");
+    if (!printWindow) return alert("Izinkan popup untuk mencetak struk.");
+    const rows = receipt.items.map((item) => `<tr><td>${escapeHtml(item.product.name)} x${item.qty}</td><td style="text-align:right">Rp ${formatRupiah(item.product.price * item.qty)}</td></tr>`).join("");
+    const name = escapeHtml(receipt.santri.full_name || receipt.santri.nama_lengkap || receipt.santri.username);
+    printWindow.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Struk Market Santri</title><style>body{font:14px Arial;padding:22px;color:#102f49}header{text-align:center}header img{width:56px;height:56px;object-fit:contain}h2{margin:8px 0}table{width:100%;border-collapse:collapse;margin:18px 0}td{padding:8px 0;border-bottom:1px dashed #bbb}.total{font-size:20px;font-weight:bold}.status{text-align:center;background:#e8f8ef;color:#147a43;padding:10px;font-weight:bold;margin-top:16px}</style></head><body><header><img src="logo.png"><h2>Daarulhikam</h2><b>Market Santri</b><p>Struk Pembayaran</p></header><p>Santri: ${name}<br>ID: ${escapeHtml(String(receipt.santri.id))}<br>Tanggal: ${new Date(receipt.timestamp).toLocaleString("id-ID",{timeZone:"Asia/Jakarta"})}</p><table>${rows}</table><p class="total">Total: Rp ${formatRupiah(receipt.total)}</p><p>Saldo sebelum: Rp ${formatRupiah(receipt.balanceBefore)}<br>Saldo sesudah: Rp ${formatRupiah(receipt.balanceAfter)}</p><div class="status">PEMBAYARAN BERHASIL</div></body></html>`);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
   }
 
   async function loadHistory() {
@@ -1106,7 +1229,10 @@
       loadFinanceEntries()
     ]);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      void stopScanner();
+    };
   });
 </script>
 
@@ -1221,10 +1347,13 @@
             <h2>Pilih kebutuhanmu</h2>
           </div>
 
-          <button class="cart-top-button" on:click={openCart}>
-            <span class="material-symbols-rounded">shopping_cart</span> Keranjang
-            {#if cartCount > 0}<span>{cartCount}</span>{/if}
-          </button>
+          <div class="market-actions">
+            <button class="scan-action-button" type="button" on:click={() => openScanner("market")}>▦ Scan QR Santri</button>
+            <button class="cart-top-button" on:click={openCart}>
+              <span class="material-symbols-rounded">shopping_cart</span> Keranjang
+              {#if cartCount > 0}<span>{cartCount}</span>{/if}
+            </button>
+          </div>
         </div>
 
         <div class="toolbar">
@@ -1692,6 +1821,8 @@
           <strong>Rp {formatRupiah(cartTotal)}</strong>
         </div>
 
+        <button class="scan-action-button scan-checkout" type="button" on:click={() => openScanner("checkout")}>▦ Scan QR Santri</button>
+
         <label class="form-label">
           Cari santri
           <input
@@ -1726,10 +1857,16 @@
           {/if}
         </div>
 
-        {#if selectedSantri}
-          <div class="selected-santri">
-            <span>Santri terpilih</span>
-            <strong>{selectedSantri.username}</strong>
+        {#if selectedSantri || scannedSantri}
+          {@const detailSantri = selectedSantri || scannedSantri}
+          <div class="selected-santri profile-card">
+            <div class="profile-avatar">
+              {#if detailSantri?.avatar_url || detailSantri?.photo_url || detailSantri?.foto}
+                <img src={String(detailSantri.avatar_url || detailSantri.photo_url || detailSantri.foto)} alt="Foto santri" />
+              {:else}{(detailSantri?.full_name || detailSantri?.nama_lengkap || detailSantri?.username || "S").charAt(0).toUpperCase()}{/if}
+            </div>
+            <div class="profile-data"><span>DATA SANTRI</span><strong>{detailSantri?.full_name || detailSantri?.nama_lengkap || detailSantri?.username}</strong><small>@{detailSantri?.username} · ID {detailSantri?.id}</small></div>
+            <span class="scan-verified">✓ Terverifikasi</span>
           </div>
         {/if}
 
@@ -1746,13 +1883,44 @@
           </div>
         {/if}
 
-        <p class="checkout-note">
-          Jika saldo kurang dari total belanja, selisihnya akan tercatat sebagai saldo negatif/utang.
-        </p>
+        {#if selectedUser}
+          <div class="payment-preview">
+            <div><span>Saldo sebelum</span><strong>Rp {formatRupiah(selectedUserBalance)}</strong></div>
+            <div><span>Total pembayaran</span><strong class="payment-total">Rp {formatRupiah(cartTotal)}</strong></div>
+            <div><span>Sisa saldo</span><strong class:negative={selectedUserBalance < cartTotal}>Rp {formatRupiah(selectedUserBalance - cartTotal)}</strong></div>
+            <small class:balance-insufficient={selectedUserBalance < cartTotal}>{selectedUserBalance >= cartTotal ? "Saldo mencukupi untuk pembayaran." : "Saldo tidak mencukupi. Pembayaran tidak dapat dilanjutkan."}</small>
+          </div>
+        {/if}
 
-        <button class="primary-button full" disabled={loading} on:click={checkout}>
+        <button class="primary-button full" disabled={loading || !selectedUser || selectedUserBalance < cartTotal || cart.length === 0} on:click={checkout}>
           {loading ? "Memproses..." : "Konfirmasi Pembayaran"}
         </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showScanner}
+    <div class="modal-layer scanner-layer" role="presentation">
+      <div class="scanner-modal" role="dialog" aria-modal="true" aria-label="Scan QR Santri">
+        <div class="drawer-header"><div><span class="eyebrow">PEMBAYARAN SANTRI</span><h2>Scan QR Santri</h2></div><button class="close-button" on:click={closeScanner}>×</button></div>
+        <div class="camera-frame"><video bind:this={scannerVideo} autoplay muted playsinline></video><div class="scan-corners"></div><div class="scan-line"></div></div>
+        <p class="scanner-message">{scannerMessage}</p>
+        <button class="secondary-button full" on:click={closeScanner}>Tutup Scanner</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showReceipt && receipt}
+    <div class="modal-layer receipt-layer" role="presentation">
+      <div class="receipt-modal" role="dialog" aria-modal="true" aria-label="Struk pembayaran berhasil">
+        <div class="receipt-success">✓</div><span class="eyebrow">TRANSAKSI SELESAI</span><h2>Pembayaran Berhasil</h2>
+        <div class="receipt-brand"><img src="logo.png" alt="Logo Daarulhikam"><strong>Daarulhikam</strong><span>Market Santri</span></div>
+        <div class="receipt-detail"><span>Nama santri</span><strong>{receipt.santri.full_name || receipt.santri.nama_lengkap || receipt.santri.username}</strong><span>Tanggal & waktu</span><strong>{new Date(receipt.timestamp).toLocaleString("id-ID", { timeZone: APP_TIME_ZONE })}</strong></div>
+        <div class="receipt-items">{#each receipt.items as item}<div><span>{item.product.name} × {item.qty}</span><strong>Rp {formatRupiah(item.product.price * item.qty)}</strong></div>{/each}</div>
+        <div class="receipt-total"><span>Total pembayaran</span><strong>Rp {formatRupiah(receipt.total)}</strong></div>
+        <div class="receipt-balance"><div><span>Saldo sebelum</span><strong>Rp {formatRupiah(receipt.balanceBefore)}</strong></div><div><span>Saldo sesudah</span><strong>Rp {formatRupiah(receipt.balanceAfter)}</strong></div></div>
+        <div class="receipt-status">PEMBAYARAN BERHASIL</div>
+        <div class="receipt-actions"><button class="secondary-button" on:click={printReceipt}>Cetak Struk</button><button class="primary-button" on:click={startNewTransaction}>Transaksi Baru</button></div>
       </div>
     </div>
   {/if}
@@ -2646,4 +2814,53 @@
     .hero-overlay { padding: 22px; }
     .hero h1 { font-size: 27px; }
   }
+
+  .market-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .scan-action-button { border:0; border-radius:13px; padding:12px 17px; background:#0e3f66; color:#fff; font-weight:800; cursor:pointer; box-shadow:0 8px 20px rgba(14,63,102,.16); }
+  .scan-action-button:hover { background:#155782; }
+  .scan-checkout { width:100%; margin:0 0 14px; }
+  .profile-card { display:flex; align-items:center; gap:12px; padding:14px; background:#f0f7fc; border:1px solid #d6e8f4; border-radius:15px; }
+  .profile-avatar { width:48px; height:48px; flex:0 0 48px; border-radius:50%; display:grid; place-items:center; background:#dcecf8; color:#0e3f66; font-weight:900; overflow:hidden; }
+  .profile-avatar img { width:100%; height:100%; object-fit:cover; }
+  .profile-data { min-width:0; display:grid; gap:3px; }
+  .profile-data span,.profile-data small { color:#7891a4; font-size:11px; }
+  .profile-data strong { color:#123d5c; overflow-wrap:anywhere; }
+  .scan-verified { margin-left:auto; color:#16814c; font-size:11px; font-weight:800; white-space:nowrap; }
+  .payment-preview { display:grid; gap:11px; margin:14px 0; padding:16px; border:1px solid #d7e7f2; border-radius:15px; background:#f7fbfe; }
+  .payment-preview div,.receipt-balance div { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  .payment-preview span,.receipt-balance span { color:#6c879a; font-size:12px; }
+  .payment-preview strong { color:#123d5c; font-size:15px; }
+  .payment-preview .payment-total { color:#0e3f66; font-size:20px; }
+  .payment-preview .negative { color:#c0392b; }
+  .payment-preview small { color:#16814c; font-weight:700; }
+  .payment-preview small.balance-insufficient { color:#c0392b; }
+  .scanner-layer,.receipt-layer { z-index:500; }
+  .scanner-modal,.receipt-modal { width:min(100%,520px); max-height:92vh; overflow:auto; padding:23px; border-radius:22px; background:#fff; box-shadow:0 24px 80px rgba(3,28,48,.3); }
+  .camera-frame { position:relative; width:100%; aspect-ratio:4/3; margin:14px 0; overflow:hidden; border-radius:18px; background:#071b2b; }
+  .camera-frame video { width:100%; height:100%; object-fit:cover; }
+  .scan-corners { position:absolute; inset:15%; border:3px solid rgba(255,255,255,.9); border-radius:20px; box-shadow:0 0 0 999px rgba(0,0,0,.18); pointer-events:none; }
+  .scan-line { position:absolute; left:17%; right:17%; top:50%; height:2px; background:#37d5ff; box-shadow:0 0 12px #37d5ff; animation:scanMove 2s ease-in-out infinite alternate; }
+  @keyframes scanMove { from { transform:translateY(-90px); } to { transform:translateY(90px); } }
+  .scanner-message { min-height:38px; text-align:center; color:#56748a; font-size:13px; }
+  .receipt-modal { width:min(100%,470px); text-align:center; }
+  .receipt-success { width:54px; height:54px; margin:0 auto 12px; display:grid; place-items:center; border-radius:50%; background:#e4f8ed; color:#16814c; font-size:30px; font-weight:900; }
+  .receipt-modal h2 { margin:5px 0 16px; color:#123d5c; }
+  .receipt-brand { display:grid; justify-items:center; gap:3px; padding:13px; background:#f5f9fc; border-radius:14px; }
+  .receipt-brand img { width:48px; height:48px; object-fit:contain; }
+  .receipt-brand strong { color:#0e3f66; }
+  .receipt-brand span { color:#7a91a2; font-size:12px; }
+  .receipt-detail { display:grid; grid-template-columns:1fr; gap:3px; text-align:left; padding:14px 2px; }
+  .receipt-detail span { color:#7a91a2; font-size:11px; margin-top:6px; }
+  .receipt-detail strong { color:#173d59; font-size:13px; }
+  .receipt-items { border-top:1px dashed #cbdce7; border-bottom:1px dashed #cbdce7; padding:10px 0; }
+  .receipt-items div { display:flex; justify-content:space-between; gap:12px; padding:6px 0; text-align:left; font-size:12px; }
+  .receipt-items strong { white-space:nowrap; }
+  .receipt-total { display:flex; justify-content:space-between; align-items:center; padding:14px 0; color:#123d5c; }
+  .receipt-total strong { font-size:21px; }
+  .receipt-balance { display:grid; gap:9px; padding:13px; background:#f4f8fb; border-radius:12px; }
+  .receipt-balance strong { color:#123d5c; font-size:13px; }
+  .receipt-status { margin:14px 0; padding:11px; border-radius:10px; background:#e6f8ee; color:#16814c; font-weight:900; letter-spacing:.7px; }
+  .receipt-actions { display:flex; gap:9px; }
+  .receipt-actions button { flex:1; }
+  @media(max-width:600px) { .market-actions { width:100%; } .market-actions button { flex:1; } .scanner-modal,.receipt-modal { padding:17px; } .receipt-actions { flex-direction:column; } .scan-verified { display:none; } }
 </style>
