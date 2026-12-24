@@ -680,6 +680,38 @@
     balanceRequestId += 1;
   }
 
+  // Bunyi sukses dibuat langsung dari Web Audio API, tanpa file MP3 eksternal.
+  // Dipanggil hanya setelah transaksi berhasil disimpan ke Supabase.
+  function playPaymentSuccessSound() {
+    try {
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioContextClass) return;
+      const audio = new AudioContextClass();
+      const notes = [
+        { frequency: 659.25, start: 0, duration: 0.13 },
+        { frequency: 783.99, start: 0.14, duration: 0.13 },
+        { frequency: 987.77, start: 0.28, duration: 0.24 }
+      ];
+      for (const note of notes) {
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.value = note.frequency;
+        gain.gain.setValueAtTime(0.0001, audio.currentTime + note.start);
+        gain.gain.exponentialRampToValueAtTime(0.16, audio.currentTime + note.start + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + note.start + note.duration);
+        oscillator.connect(gain);
+        gain.connect(audio.destination);
+        oscillator.start(audio.currentTime + note.start);
+        oscillator.stop(audio.currentTime + note.start + note.duration + 0.02);
+      }
+      window.setTimeout(() => { void audio.close().catch(() => undefined); }, 900);
+    } catch (error) {
+      // Audio diblokir browser? Pembayaran tetap sukses dan struk tetap tampil.
+      console.warn("Efek suara tidak dapat diputar:", error);
+    }
+  }
+
   async function checkout() {
     if (loading || transactionBusy) return;
     if (!selectedUser) return alert("Scan QR atau pilih santri terlebih dahulu.");
@@ -769,6 +801,7 @@
       showCheckout = false;
       showCart = false;
       showReceipt = true;
+      playPaymentSuccessSound();
       await Promise.all([loadProducts(), loadHistory(), loadFinanceEntries()]);
     } catch (error) {
       console.error("Checkout gagal:", error);
@@ -1842,7 +1875,7 @@
   {/if}
 
   {#if showCheckout}
-    <div class="modal-layer" role="presentation">
+    <div class="modal-layer checkout-layer" role="presentation">
       <div class="checkout-modal" role="dialog" aria-modal="true">
         <div class="drawer-header">
           <div>
@@ -1928,7 +1961,7 @@
           </div>
         {/if}
 
-        <button class="primary-button full" disabled={loading || !selectedUser || balanceLoading || cart.length === 0} on:click={checkout}>
+        <button class="primary-button full checkout-confirm-button" disabled={loading || !selectedUser || balanceLoading || cart.length === 0} on:click={checkout}>
           {loading ? "Memproses..." : selectedUser && selectedUserBalance - cartTotal < 0 ? "Konfirmasi Pembayaran · Catat Utang" : "Konfirmasi Pembayaran"}
         </button>
       </div>
@@ -2657,6 +2690,33 @@
     background: rgba(29,82,112,.25);
     backdrop-filter: blur(4px);
   }
+  /* Checkout dapat digulir di HP maupun desktop; tombol konfirmasi tetap terlihat. */
+  .checkout-layer {
+    justify-content: center;
+    align-items: center;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .checkout-modal {
+    max-height: min(90vh, 900px);
+    max-height: min(90dvh, 900px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    padding-bottom: 18px;
+  }
+  .checkout-confirm-button {
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    margin-top: 12px;
+    padding-top: 15px;
+    padding-bottom: 15px;
+    box-shadow: 0 -9px 18px rgba(255,255,255,.94);
+  }
+
   .cart-drawer {
     width: min(520px, 100%);
     height: 100%;
@@ -2839,6 +2899,9 @@
     .cart-item-total { grid-column: 2; }
     .remove-button { grid-column: 3; grid-row: 1; }
     .modal-layer { padding: 10px; }
+    .checkout-layer { align-items: flex-start; padding: 10px; }
+    .checkout-modal { width: 100%; max-height: calc(100dvh - 20px); margin: auto 0; padding: 17px; border-radius: 17px; }
+    .checkout-confirm-button { position: sticky; bottom: 0; }
   }
 
   @media (max-width: 430px) {
