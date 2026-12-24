@@ -62,6 +62,27 @@
   let productLoading = false;
   let historyLoading = false;
   let financeLoading = false;
+  let savingExpense = false;
+
+  const expenseOptions = [
+    "Denda",
+    "Operasional",
+    "Perlengkapan",
+    "Transportasi",
+    "Listrik / Air",
+    "Kebersihan",
+    "Perbaikan",
+    "Lainnya"
+  ];
+
+  let expenseForm = {
+    santriId: "",
+    category: "Denda",
+    customName: "",
+    amount: "",
+    date: "",
+    note: ""
+  };
 
   let categoryFilter: Category = "Semua";
   let productSearch = "";
@@ -179,6 +200,34 @@
     !historyDate || item.date === historyDate
   );
 
+  // Rekap total jajan per santri (mengikuti filter tanggal).
+  $: groupedHistory = (() => {
+    const grouped = new Map<string, {
+      user_id: string;
+      username: string;
+      total: number;
+      transactions: number;
+    }>();
+
+    for (const item of filteredHistory) {
+      const key = String(item.user_id);
+      const current = grouped.get(key) || {
+        user_id: key,
+        username: item.username || "Santri",
+        total: 0,
+        transactions: 0
+      };
+      current.total += Number(item.amount) || 0;
+      current.transactions += 1;
+      grouped.set(key, current);
+    }
+
+    return [...grouped.values()].sort((a, b) => b.total - a.total);
+  })();
+
+  $: historyGrandTotal = groupedHistory.reduce((sum, item) => sum + item.total, 0);
+  $: historyTransactionCount = filteredHistory.length;
+
   $: cartTotal = cart.reduce(
     (sum, item) => sum + Number(item.product.price) * item.qty,
     0
@@ -225,7 +274,10 @@
     showCart = false;
 
     if (section === "history") void loadHistory();
-    if (section === "finance") void loadFinanceEntries();
+    if (section === "finance") {
+      if (!expenseForm.date) expenseForm.date = todayDate();
+      void loadFinanceEntries();
+    }
 
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -664,8 +716,225 @@
     }
   }
 
+  function resetExpenseForm() {
+    expenseForm = {
+      santriId: "",
+      category: "Denda",
+      customName: "",
+      amount: "",
+      date: todayDate(),
+      note: ""
+    };
+  }
+
+  async function saveExpense() {
+    if (savingExpense) return;
+
+    const santri = users.find((user) => String(user.id) === String(expenseForm.santriId));
+    const amount = Number(expenseForm.amount);
+    const category = expenseForm.category === "Lainnya"
+      ? expenseForm.customName.trim()
+      : expenseForm.category;
+    const date = expenseForm.date || todayDate();
+
+    if (!santri) {
+      alert("Pilih santri yang akan dicatat pengeluarannya.");
+      return;
+    }
+    if (!category) {
+      alert("Isi nama pengeluaran terlebih dahulu.");
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      alert("Nominal pengeluaran harus lebih dari 0.");
+      return;
+    }
+
+    if (!currentUser?.id) {
+      alert("Akun kasir/admin tidak ditemukan. Silakan login ulang.");
+      return;
+    }
+
+    const detail = expenseForm.note.trim();
+    const entryName = detail ? `${category} - ${detail}` : category;
+    const cashierEntryName = `Penerimaan ${category} dari ${santri.username}`;
+
+    savingExpense = true;
+    try {
+      // Satu pencatatan menghasilkan dua sisi transaksi:
+      // 1) saldo santri berkurang (pengeluaran), 2) saldo kasir bertambah (pemasukan).
+      // Kedua baris dikirim dalam satu operasi insert agar tidak tercatat sebelah saja.
+      const { error } = await supabase.from("entries").insert([
+        {
+          name: entryName,
+          amount,
+          kind: "pengeluaran",
+          user_id: santri.id,
+          date
+        },
+        {
+          name: cashierEntryName + (detail ? ` - ${detail}` : ""),
+          amount,
+          kind: "pemasukan",
+          user_id: currentUser.id,
+          date
+        }
+      ]);
+
+      if (error) {
+        console.error("Gagal menyimpan transaksi santri dan kasir:", error);
+        alert(`Gagal menyimpan transaksi: ${error.message}`);
+        return;
+      }
+
+      // Segarkan saldo kedua akun agar perubahan langsung terlihat.
+      balanceCache.delete(String(santri.id));
+      balanceCache.delete(String(currentUser.id));
+      const santriId = String(santri.id);
+      const cashierId = String(currentUser.id);
+      resetExpenseForm();
+      await Promise.all([
+        loadFinanceEntries(),
+        loadUserBalance(santriId, true),
+        loadUserBalance(cashierId, true)
+      ]);
+      alert(`Berhasil! Rp ${formatRupiah(amount)} menjadi pengeluaran ${santri.username} dan pemasukan kasir.`);
+    } catch (error) {
+      console.error(error);
+      alert("Terjadi kesalahan saat menyimpan pengeluaran santri.");
+    } finally {
+      savingExpense = false;
+    }
+  }
+
   function csvCell(value: string | number) {
     return `"${String(value).replace(/"/g, '""')}"`;
+  }
+
+  // Export rekap per santri dalam format Excel yang dapat dibuka langsung.
+  function exportHistoryExcel() {
+    const rows = [
+      ["REKAP JAJAN SANTRI"],
+      [`Tanggal: ${historyDate ? formatDate(historyDate) : "Semua tanggal"}`],
+      [],
+      ["No", "Nama Santri", "Jumlah Transaksi", "Total Jajan (Rp)"],
+      ...groupedHistory.map((item, index) => [
+        index + 1, item.username, item.transactions, item.total
+      ]),
+      [],
+      ["", "TOTAL KESELURUHAN", historyTransactionCount, historyGrandTotal]
+    ];
+
+    const table = rows.map((row) =>
+      `<tr>${row.map((value) => `<td>${String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</td>`).join("")}</tr>`
+    ).join("");
+
+    const html = `<html><head><meta charset="UTF-8"></head><body><table border="1">${table}</table></body></html>`;
+    const blob = new Blob(["\\ufeff", html], {
+      type: "application/vnd.ms-excel;charset=utf-8;"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `rekap-jajan-santri-${historyDate || "semua-tanggal"}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // Membuka tampilan cetak browser; pilih "Save as PDF" pada dialog printer.
+  function exportHistoryPDF() {
+    const rows = groupedHistory.map((item, index) => `
+      <tr>
+        <td>${index + 1}</td>
+        <td>${escapeHtml(item.username)}</td>
+        <td style="text-align:center">${item.transactions}</td>
+        <td style="text-align:right">Rp ${formatRupiah(item.total)}</td>
+      </tr>
+    `).join("");
+
+    const printWindow = window.open("", "_blank", "width=900,height=700");
+    if (!printWindow) {
+      alert("Popup diblokir browser. Izinkan popup untuk mengunduh PDF.");
+      return;
+    }
+
+    printWindow.onload = () => printWindow.print();
+    printWindow.document.write(`
+      <!doctype html>
+      <html lang="id">
+      <head>
+        <meta charset="UTF-8">
+        <title>Rekap Jajan Santri</title>
+        <style>
+          body { font-family: Arial, sans-serif; padding: 28px; color: #172b3a; }
+          h1 { margin: 0 0 6px; font-size: 22px; }
+          p { margin: 0 0 22px; color: #526575; }
+          table { width: 100%; border-collapse: collapse; }
+          th, td { border: 1px solid #cbd5df; padding: 10px; font-size: 12px; }
+          th { background: #eaf2f8; text-align: left; }
+          tfoot td { font-weight: bold; background: #f2f7fb; }
+        
+  .history-actions {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .history-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 0 0 18px;
+  }
+  .history-summary-card {
+    padding: 19px 21px;
+    border: 1px solid #d8e7f1;
+    border-radius: 17px;
+    background: rgba(255,255,255,.92);
+    box-shadow: 0 8px 22px rgba(43, 105, 145, .06);
+  }
+  .history-summary-card span {
+    display: block;
+    color: #7891a4;
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .history-summary-card strong {
+    display: block;
+    margin-top: 8px;
+    color: #0e3f66;
+    font-size: clamp(18px, 2vw, 25px);
+    overflow-wrap: anywhere;
+  }
+  .history-group-card { margin-bottom: 18px; }
+  .history-group-card tfoot td {
+    padding: 14px 12px;
+    background: #f1f7fb;
+    color: #0e3f66;
+  }
+
+  @media print { body { padding: 0; } }
+        </style>
+      </head>
+      <body>
+        <h1>Rekap Jajan Santri</h1>
+        <p>Periode: ${historyDate ? escapeHtml(formatDate(historyDate)) : "Semua tanggal"}</p>
+        <table>
+          <thead><tr><th>No</th><th>Nama Santri</th><th>Jumlah Transaksi</th><th>Total Jajan</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="4">Belum ada transaksi.</td></tr>'}</tbody>
+          <tfoot><tr><td colspan="2">Total Keseluruhan</td><td>${historyTransactionCount}</td><td style="text-align:right">Rp ${formatRupiah(historyGrandTotal)}</td></tr></tfoot>
+        </table>
+      </body>
+      </html>
+    `);
+    printWindow.document.close();
+  }
+
+  function escapeHtml(value: string) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
   }
 
   function exportFinanceCSV() {
@@ -830,9 +1099,9 @@
       return;
     }
 
+    await loadUsers();
     await Promise.all([
       loadProducts(),
-      loadUsers(),
       loadHistory(),
       loadFinanceEntries()
     ]);
@@ -844,6 +1113,9 @@
 <svelte:head>
   <title>Market Santri</title>
   <meta name="description" content="Market Santri - Belanja kebutuhan harian santri" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0" rel="stylesheet" />
 </svelte:head>
 
 <div class="app-shell">
@@ -881,27 +1153,27 @@
 
     <nav class="nav-menu">
       <button class:active={activeSection === "market"} on:click={() => changeSection("market")}>
-        <span class="nav-icon">🛒</span>
+        <span class="material-symbols-rounded nav-icon">storefront</span>
         <span>Belanja</span>
       </button>
 
       <button class:active={activeSection === "products"} on:click={() => changeSection("products")}>
-        <span class="nav-icon">📦</span>
+        <span class="material-symbols-rounded nav-icon">inventory_2</span>
         <span>Produk</span>
       </button>
 
       <button class:active={activeSection === "history"} on:click={() => changeSection("history")}>
-        <span class="nav-icon">↺</span>
+        <span class="material-symbols-rounded nav-icon">history</span>
         <span>History</span>
       </button>
 
       <button class:active={activeSection === "finance"} on:click={() => changeSection("finance")}>
-        <span class="nav-icon">▣</span>
+        <span class="material-symbols-rounded nav-icon">account_balance_wallet</span>
         <span>Keuangan</span>
       </button>
 
       <button class="cart-nav" on:click={openCart}>
-        <span class="nav-icon">🛍</span>
+        <span class="material-symbols-rounded nav-icon">shopping_bag</span>
         <span>Keranjang</span>
         {#if cartCount > 0}<b>{cartCount}</b>{/if}
       </button>
@@ -924,7 +1196,7 @@
     <header class="topbar">
       <div class="topbar-title">
         <span class="mobile-brand">Market Santri</span>
-        <span class="date-label">📅 {formatDate(currentDate)}</span>
+        <span class="date-label"><span class="material-symbols-rounded">calendar_month</span> {formatDate(currentDate)}</span>
       </div>
       <div class="online-pill"><span></span> Online</div>
     </header>
@@ -950,7 +1222,7 @@
           </div>
 
           <button class="cart-top-button" on:click={openCart}>
-            🛒 Keranjang
+            <span class="material-symbols-rounded">shopping_cart</span> Keranjang
             {#if cartCount > 0}<span>{cartCount}</span>{/if}
           </button>
         </div>
@@ -975,7 +1247,7 @@
 
         {#if filteredProducts.length === 0}
           <div class="empty-state">
-            <div>📦</div>
+            <div><span class="material-symbols-rounded">inventory_2</span></div>
             <h3>Produk tidak ditemukan</h3>
             <p>Coba ubah kategori atau kata pencarian.</p>
           </div>
@@ -987,7 +1259,7 @@
                   {#if product.image}
                     <img src={product.image} alt={product.name} class="product-image" />
                   {:else}
-                    <div class="image-placeholder">📦</div>
+                    <div class="image-placeholder"><span class="material-symbols-rounded">inventory_2</span></div>
                   {/if}
                 </div>
 
@@ -1003,7 +1275,7 @@
                   </div>
 
                   <button class="primary-button full" on:click={() => addToCart(product)}>
-                    🛒 + Tambah
+                    <span class="material-symbols-rounded">add_shopping_cart</span> Tambah
                   </button>
                 </div>
               </article>
@@ -1043,7 +1315,7 @@
                       <div class="table-product">
                         {#if product.image}
                           <img src={product.image} alt={product.name} />
-                        {:else}<div class="mini-placeholder">📦</div>{/if}
+                        {:else}<div class="mini-placeholder"><span class="material-symbols-rounded">inventory_2</span></div>{/if}
                         <strong>{product.name}</strong>
                       </div>
                     </td>
@@ -1075,11 +1347,74 @@
             <h1>History Pembelian</h1>
             <p>Daftar pembelian yang dilakukan untuk santri.</p>
           </div>
-          <div class="date-filter">
-            <label>Tanggal</label>
-            <input type="date" bind:value={historyDate} />
-            {#if historyDate}<button on:click={() => historyDate = ""}>Reset</button>{/if}
+          <div class="history-actions">
+            <div class="date-filter">
+              <label>Tanggal</label>
+              <input type="date" bind:value={historyDate} />
+              {#if historyDate}<button on:click={() => historyDate = ""}>Reset</button>{/if}
+            </div>
+            <button class="secondary-button" on:click={exportHistoryExcel}>↓ Export Excel</button>
+            <button class="primary-button" on:click={exportHistoryPDF}>↓ Export PDF</button>
           </div>
+        </div>
+
+        <div class="history-summary-grid">
+          <div class="history-summary-card">
+            <span>Total Jajan Semua Santri</span>
+            <strong>Rp {formatRupiah(historyGrandTotal)}</strong>
+          </div>
+          <div class="history-summary-card">
+            <span>Jumlah Santri yang Jajan</span>
+            <strong>{groupedHistory.length} santri</strong>
+          </div>
+          <div class="history-summary-card">
+            <span>Total Transaksi</span>
+            <strong>{historyTransactionCount} transaksi</strong>
+          </div>
+        </div>
+
+        <div class="admin-table-card history-group-card">
+          <div class="card-heading">
+            <div>
+              <h3>Jumlah Jajan per Santri</h3>
+              <span>Nama yang sama digabung menjadi satu total</span>
+            </div>
+          </div>
+          {#if historyLoading}
+            <div class="loading-state">Memuat rekap jajan...</div>
+          {:else}
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>No</th>
+                    <th>Nama Santri</th>
+                    <th>Jumlah Transaksi</th>
+                    <th>Total Jajan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each groupedHistory as item, index}
+                    <tr>
+                      <td>{index + 1}</td>
+                      <td><strong>{item.username}</strong></td>
+                      <td>{item.transactions} kali</td>
+                      <td class="money">Rp {formatRupiah(item.total)}</td>
+                    </tr>
+                  {:else}
+                    <tr><td colspan="4" class="table-empty">Belum ada data jajan.</td></tr>
+                  {/each}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="2"><strong>Total Keseluruhan</strong></td>
+                    <td><strong>{historyTransactionCount} transaksi</strong></td>
+                    <td class="money"><strong>Rp {formatRupiah(historyGrandTotal)}</strong></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          {/if}
         </div>
 
         <div class="admin-table-card">
@@ -1133,6 +1468,68 @@
               <button class="secondary-button" on:click={() => financeDate = ""}>Semua Tanggal</button>
             {/if}
             <button class="primary-button" on:click={exportFinanceCSV}>↓ Export Rekap</button>
+          </div>
+        </div>
+
+        <div class="admin-table-card expense-entry-card">
+          <div class="card-heading">
+            <div>
+              <h3>Catat Pengeluaran Santri</h3>
+              <span>Satu pencatatan otomatis mengurangi saldo santri dan menambah pemasukan akun kasir.</span>
+            </div>
+            <span class="expense-heading-icon">＋</span>
+          </div>
+
+          <div class="expense-form-body">
+            <div class="expense-form-grid">
+              <label class="form-label">
+                Pilih santri
+                <select class="form-input" bind:value={expenseForm.santriId}>
+                  <option value="">-- Pilih nama santri --</option>
+                  {#each users as santri}
+                    <option value={santri.id}>{santri.username}</option>
+                  {/each}
+                </select>
+              </label>
+
+              <label class="form-label">
+                Jenis pengeluaran
+                <select class="form-input" bind:value={expenseForm.category}>
+                  {#each expenseOptions as option}
+                    <option value={option}>{option}</option>
+                  {/each}
+                </select>
+              </label>
+
+              {#if expenseForm.category === "Lainnya"}
+                <label class="form-label">
+                  Nama pengeluaran custom
+                  <input class="form-input" bind:value={expenseForm.customName} placeholder="Contoh: biaya kegiatan atau kebutuhan khusus" />
+                </label>
+              {/if}
+
+              <label class="form-label">
+                Nominal (Rp)
+                <input class="form-input" type="number" min="1" step="1" bind:value={expenseForm.amount} placeholder="Contoh: 25000" />
+              </label>
+
+              <label class="form-label">
+                Tanggal
+                <input class="form-input" type="date" bind:value={expenseForm.date} />
+              </label>
+
+              <label class="form-label expense-note-field">
+                Keterangan (opsional)
+                <input class="form-input" bind:value={expenseForm.note} placeholder="Contoh: denda keterlambatan" />
+              </label>
+            </div>
+
+            <div class="expense-form-footer">
+              <p>Saldo santri terpotong sesuai nominal, sementara nominal yang sama masuk sebagai pemasukan ke akun kasir/admin yang sedang login.</p>
+              <button class="primary-button" disabled={savingExpense} on:click={saveExpense}>
+                {savingExpense ? "Menyimpan..." : "＋ Simpan Transaksi Santri & Kasir"}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1223,7 +1620,7 @@
     aria-label="Buka keranjang"
     on:click={openCart}
   >
-    <span class="floating-cart-icon">🛒</span>
+    <span class="material-symbols-rounded floating-cart-icon">shopping_cart</span>
     {#if cartCount > 0}
       <span class="floating-cart-count">{cartCount}</span>
     {/if}
@@ -1242,7 +1639,7 @@
 
         {#if cart.length === 0}
           <div class="drawer-empty">
-            <div>🛒</div>
+            <div><span class="material-symbols-rounded">shopping_cart</span></div>
             <h3>Keranjang kosong</h3>
             <p>Tambahkan produk dari halaman belanja.</p>
           </div>
@@ -1252,7 +1649,7 @@
               <div class="cart-item">
                 {#if item.product.image}
                   <img src={item.product.image} alt={item.product.name} />
-                {:else}<div class="cart-image-placeholder">📦</div>{/if}
+                {:else}<div class="cart-image-placeholder"><span class="material-symbols-rounded">inventory_2</span></div>{/if}
                 <div class="cart-item-info">
                   <strong>{item.product.name}</strong>
                   <span>Rp {formatRupiah(item.product.price)}</span>
@@ -1518,10 +1915,28 @@
     background: #dcebf6;
     color: #0e3f66;
   }
+  .material-symbols-rounded {
+    font-family: 'Material Symbols Rounded';
+    font-weight: normal;
+    font-style: normal;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    display: inline-block;
+    white-space: nowrap;
+    word-wrap: normal;
+    direction: ltr;
+    -webkit-font-feature-settings: 'liga';
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'liga';
+    font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  }
   .nav-icon {
     width: 27px;
     text-align: center;
-    font-size: 19px;
+    font-size: 22px;
+    flex: 0 0 27px;
   }
   .cart-nav b {
     margin-left: auto;
@@ -1733,7 +2148,7 @@
     transition: transform .2s ease, box-shadow .2s ease;
   }
   .floating-cart:hover { transform: translateY(-3px); box-shadow: 0 16px 32px rgba(14,63,102,.34); }
-  .floating-cart-icon { font-size: 23px; line-height: 1; }
+  .floating-cart-icon { font-size: 25px; line-height: 1; }
   .floating-cart-count {
     position: absolute; top: -4px; right: -2px; min-width: 22px; height: 22px;
     padding: 0 6px; display: grid; place-items: center; border-radius: 999px;
@@ -1817,6 +2232,8 @@
     color: #5e88a3;
   }
   .image-placeholder { width: 100%; height: 100%; font-size: 36px; }
+  .image-placeholder .material-symbols-rounded { font-size: 38px; }
+  .mini-placeholder .material-symbols-rounded, .cart-image-placeholder .material-symbols-rounded { font-size: 25px; }
   .product-info { padding: 3px 14px 15px; }
   .product-category {
     display: inline-block;
@@ -1941,6 +2358,27 @@
     background: white;
   }
   .finance-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .expense-entry-card { margin-bottom: 17px; }
+  .expense-heading-icon {
+    width: 34px; height: 34px; flex: 0 0 34px;
+    display: grid; place-items: center; border-radius: 10px;
+    background: #e7f3fb; color: #176b9e; font-size: 20px; font-weight: 800;
+  }
+  .expense-form-body { padding: 17px 18px 18px; }
+  .expense-form-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px 15px;
+  }
+  .expense-note-field { grid-column: span 2; }
+  .expense-form-footer {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; margin-top: 8px; padding-top: 13px;
+    border-top: 1px solid #edf3f7;
+  }
+  .expense-form-footer p {
+    margin: 0; color: #8a9eac; font-size: 11px; line-height: 1.5;
+  }
 
   .finance-grid {
     display: grid;
@@ -2183,6 +2621,10 @@
     .category-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 3px; }
     .category-tabs button { white-space: nowrap; padding: 9px 13px; }
     .finance-grid { grid-template-columns: 1fr; }
+    .expense-form-grid { grid-template-columns: 1fr; gap: 0; }
+    .expense-note-field { grid-column: auto; }
+    .expense-form-footer { align-items: stretch; flex-direction: column; }
+    .expense-form-footer .primary-button { width: 100%; }
     .finance-actions { width: 100%; }
     .finance-actions > * { flex: 1; }
     .date-filter { justify-content: space-between; }
