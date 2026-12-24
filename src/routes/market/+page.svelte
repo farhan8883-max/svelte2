@@ -495,14 +495,15 @@
     const value = String(raw || "").trim();
     if (!value) return "";
 
-    // Mendukung payload SANTRI-<id>, QR-<id>, ID numerik, dan JSON lama.
+    // FORMAT ASLI QR Daarulhikam: SANTRI:<id> (contoh: SANTRI:243).
+    // Format lama/alternatif tetap didukung agar kompatibel dengan QR terdahulu.
     try {
       const parsed = JSON.parse(value) as Record<string, unknown>;
       const candidate = parsed.user_id ?? parsed.userId ?? parsed.id ?? parsed.santri_id;
       if (candidate !== undefined && candidate !== null) return String(candidate).trim();
     } catch { /* QR bukan JSON; lanjutkan format teks. */ }
 
-    const match = value.match(/^(?:SANTRI|QR)[-_ ](.+)$/i);
+    const match = value.match(/^(?:SANTRI|QR|ID)\s*[:\-_ ]\s*(.+)$/i);
     return (match ? match[1] : value).trim();
   }
 
