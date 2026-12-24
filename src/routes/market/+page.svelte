@@ -492,17 +492,19 @@
   }
 
   function normalizeQrUserId(raw: string): string {
-    const value = String(raw || "").trim();
+    // QR asli dari halaman Barcode Daarulhikam dibuat dengan:
+    // QRCode.toDataURL(`SANTRI:${userId}`), contoh SANTRI:243.
+    const value = String(raw ?? "").replace(/[\r\n\t]/g, "").trim();
     if (!value) return "";
 
-    // FORMAT ASLI QR Daarulhikam: SANTRI:<id> (contoh: SANTRI:243).
-    // Format lama/alternatif tetap didukung agar kompatibel dengan QR terdahulu.
+    // Kompatibel jika suatu saat payload berupa JSON.
     try {
       const parsed = JSON.parse(value) as Record<string, unknown>;
       const candidate = parsed.user_id ?? parsed.userId ?? parsed.id ?? parsed.santri_id;
       if (candidate !== undefined && candidate !== null) return String(candidate).trim();
-    } catch { /* QR bukan JSON; lanjutkan format teks. */ }
+    } catch { /* Format QR Daarulhikam adalah teks biasa. */ }
 
+    // Jangan mengubah ID; ambil angka sesudah prefix SANTRI:.
     const match = value.match(/^(?:SANTRI|QR|ID)\s*[:\-_ ]\s*(.+)$/i);
     return (match ? match[1] : value).trim();
   }
@@ -576,47 +578,80 @@
 
   async function findSantriFromQr(raw: string) {
     const userId = normalizeQrUserId(raw);
-    if (!userId) {
-      alert("Barcode tidak ditemukan.");
+    const numericId = Number(userId);
+
+    // Barcode Daarulhikam memakai users.id numerik (SANTRI:<id>).
+    if (!userId || !Number.isSafeInteger(numericId) || numericId <= 0) {
+      scannerMessage = `QR terbaca (${raw}), tetapi format ID tidak valid.`;
+      alert(`QR terbaca, tetapi ID santri tidak valid. Isi QR: ${raw}`);
       return;
     }
 
     try {
-      let lookup = await supabase
+      // Cari berdasarkan ID terlebih dahulu. Jangan memfilter role di query,
+      // karena perbedaan kapitalisasi/role lama dapat membuat santri valid gagal ditemukan.
+      let lookup: { data: any; error: any } = await supabase
         .from("users")
-        .select("id,username,email,role,full_name,avatar_url")
-        .eq("id", userId)
-        .eq("role", "santri")
+        .select("id,username,role,full_name,email")
+        .eq("id", numericId)
         .maybeSingle();
 
+      // Kompatibilitas untuk skema lama yang belum mempunyai email/full_name.
       if (lookup.error) {
         lookup = await supabase
           .from("users")
-          .select("id,username,email,role,full_name")
-          .eq("id", userId)
-          .eq("role", "santri")
+          .select("id,username,role")
+          .eq("id", numericId)
           .maybeSingle();
       }
 
-      if (lookup.error || !lookup.data) {
-        alert("Barcode tidak ditemukan. Pastikan QR merupakan barcode santri Daarulhikam.");
+      if (lookup.error) {
+        console.error("Gagal mencari ID QR di tabel users:", lookup.error);
+        alert(`Gagal mencari santri di Supabase: ${lookup.error.message}`);
         return;
       }
 
-      const santri = lookup.data as User;
+      if (!lookup.data) {
+        console.warn("QR terbaca tetapi users.id tidak ditemukan", { raw, userId, numericId });
+        alert(`Barcode terbaca (${raw}), tetapi users.id ${numericId} tidak ditemukan. Pastikan QR dan Market memakai proyek Supabase yang sama.`);
+        return;
+      }
+
+      const found = lookup.data as Partial<User>;
+      if (String(found.role ?? "").trim().toLowerCase() !== "santri") {
+        alert(`ID ${numericId} ditemukan, tetapi akun ini bukan role santri.`);
+        return;
+      }
+
+      const santri = {
+        ...found,
+        id: String(found.id),
+        username: String(found.username ?? ""),
+        email: String(found.email ?? ""),
+        role: "santri"
+      } as User;
+
       scannedSantri = santri;
       selectedUser = String(santri.id);
       userSearch = santri.username || "";
-      await loadUserBalance(String(santri.id), true);
+      const latestBalance = await loadUserBalance(String(santri.id), true);
+      if (latestBalance === null) {
+        alert("Santri ditemukan, tetapi saldo gagal dimuat. Periksa tabel entries dan izin Supabase.");
+        return;
+      }
+
       showScanner = false;
+      await stopScanner();
+      scannerMessage = "Santri berhasil ditemukan.";
 
       if (scanOrigin === "market") {
         if (cart.length) showCheckout = true;
         else alert(`QR berhasil dibaca: ${santri.full_name || santri.nama_lengkap || santri.username}. Tambahkan barang ke keranjang untuk memulai pembayaran.`);
       }
     } catch (error) {
-      console.error(error);
-      alert("Gagal mencari data santri. Periksa koneksi Supabase.");
+      console.error("Kesalahan saat mencari QR santri:", error);
+      const detail = error instanceof Error ? error.message : String(error);
+      alert(`Gagal mencari data santri: ${detail}`);
     }
   }
 
@@ -666,7 +701,7 @@
       // Selalu baca saldo langsung dari database sebelum pembayaran.
       const saldo = await loadUserBalance(String(santri.id), true);
       if (saldo === null) throw new Error("Gagal mengambil saldo santri.");
-      if (saldo < total) throw new Error(`Saldo tidak mencukupi. Saldo Rp ${formatRupiah(saldo)}, total Rp ${formatRupiah(total)}.`);
+      // Pembayaran boleh membuat saldo negatif. Selisihnya tercatat sebagai utang santri.
 
       const productIds = itemsSnapshot.map((item) => item.product.id);
       const { data: latestProducts, error: stockReadError } = await supabase
@@ -1889,12 +1924,12 @@
             <div><span>Saldo sebelum</span><strong>Rp {formatRupiah(selectedUserBalance)}</strong></div>
             <div><span>Total pembayaran</span><strong class="payment-total">Rp {formatRupiah(cartTotal)}</strong></div>
             <div><span>Sisa saldo</span><strong class:negative={selectedUserBalance < cartTotal}>Rp {formatRupiah(selectedUserBalance - cartTotal)}</strong></div>
-            <small class:balance-insufficient={selectedUserBalance < cartTotal}>{selectedUserBalance >= cartTotal ? "Saldo mencukupi untuk pembayaran." : "Saldo tidak mencukupi. Pembayaran tidak dapat dilanjutkan."}</small>
+            <small class:balance-insufficient={selectedUserBalance - cartTotal < 0}>{selectedUserBalance - cartTotal >= 0 ? "Saldo mencukupi untuk pembayaran." : `Pembayaran tetap dapat diproses. Sisa saldo akan menjadi utang sebesar Rp ${formatRupiah(Math.abs(selectedUserBalance - cartTotal))}.`}</small>
           </div>
         {/if}
 
-        <button class="primary-button full" disabled={loading || !selectedUser || selectedUserBalance < cartTotal || cart.length === 0} on:click={checkout}>
-          {loading ? "Memproses..." : "Konfirmasi Pembayaran"}
+        <button class="primary-button full" disabled={loading || !selectedUser || balanceLoading || cart.length === 0} on:click={checkout}>
+          {loading ? "Memproses..." : selectedUser && selectedUserBalance - cartTotal < 0 ? "Konfirmasi Pembayaran · Catat Utang" : "Konfirmasi Pembayaran"}
         </button>
       </div>
     </div>
