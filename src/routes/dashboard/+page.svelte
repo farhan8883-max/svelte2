@@ -8,7 +8,7 @@
      TYPES
   ========================= */
 
-  type Role = "admin" | "santri" | "ustad";
+  type Role = "admin" | "santri" | "ustad" | "kasir";
   type Theme = "light" | "dark";
   type AttStatus = "hadir" | "izin" | "sakit" | "alpha";
 
@@ -165,7 +165,7 @@
     attendance: { title: "Absensi", subtitle: "Kehadiran santri dan ustad" },
     schedule: { title: "Jadwal", subtitle: "Jadwal pelajaran dan pengajar" },
     announcement: { title: "Pengumuman", subtitle: "Informasi dari administrasi" },
-    users: { title: "Kelola User", subtitle: "Akun santri, ustad, dan admin" },
+    users: { title: "Kelola User", subtitle: "Akun santri, ustad, admin, dan kasir" },
     pendaftaran: { title: "Pendaftaran Santri", subtitle: "Calon santri dari formulir pendaftaran" },
     barcode: { title: "Barcode", subtitle: "QR pribadi untuk absensi" },
     topup: { title: "Top Up Saldo", subtitle: "Tambah saldo uang jajan santri" },
@@ -174,16 +174,16 @@
   };
 
   const navItems: { view: ActiveView; icon: string; label: string; adminOnly?: boolean }[] = [
-    { view: "home", icon: "🏠", label: "Beranda" },
-    { view: "spp", icon: "💳", label: "SPP Santri" },
-    { view: "attendance", icon: "📅", label: "Absensi" },
-    { view: "schedule", icon: "🗓️", label: "Jadwal" },
-    { view: "announcement", icon: "📢", label: "Pengumuman" },
-    { view: "users", icon: "👥", label: "Kelola User", adminOnly: true },
-    { view: "pendaftaran", icon: "📝", label: "Pendaftaran Santri", adminOnly: true },
-    { view: "barcode", icon: "🆔", label: "Barcode" },
-    { view: "topup", icon: "➕", label: "Top Up Saldo", adminOnly: true },
-    { view: "pocket-expense", icon: "💸", label: "Pengeluaran Jajan", adminOnly: true }
+    { view: "home", icon: "home", label: "Beranda" },
+    { view: "spp", icon: "payments", label: "SPP Santri" },
+    { view: "attendance", icon: "event_available", label: "Absensi" },
+    { view: "schedule", icon: "calendar_view_week", label: "Jadwal" },
+    { view: "announcement", icon: "campaign", label: "Pengumuman" },
+    { view: "users", icon: "groups", label: "Kelola User", adminOnly: true },
+    { view: "pendaftaran", icon: "app_registration", label: "Pendaftaran Santri", adminOnly: true },
+    { view: "barcode", icon: "qr_code_2", label: "Barcode" },
+    { view: "topup", icon: "add_circle", label: "Top Up Saldo", adminOnly: true },
+    { view: "pocket-expense", icon: "payments", label: "Pengeluaran Jajan", adminOnly: true }
   ];
 
   const parentGroups = [
@@ -422,7 +422,8 @@
      TURUNAN (REAKTIF)
   ========================= */
 
-  $: isAdmin = currentUser?.role === "admin";
+  $: isAdmin =
+  String(currentUser?.role ?? "").trim().toLowerCase() === "admin";
   $: isSantriRole = currentUser?.role === "santri";
   $: visibleNav = navItems.filter(n => !n.adminOnly || isAdmin);
   $: meta = viewMeta[activeView];
@@ -552,13 +553,13 @@
   })();
 
   $: kpis = [
-    { label: "Total Santri", value: santriUsers.length, note: "Akun aktif", icon: "🎓", cls: "k-blue", role: "santri" as Role | null },
-    { label: "Total Ustad", value: ustadUsers.length, note: "Tenaga pengajar", icon: "👨‍🏫", cls: "k-green", role: "ustad" as Role | null },
-    { label: "Total Admin", value: adminUsers.length, note: "Pengelola sistem", icon: "🛡️", cls: "k-purple", role: "admin" as Role | null },
-    { label: "Hadir Hari Ini", value: `${todayHadirPct}%`, note: `${todayCounts[0].count} dari ${visibleSantri.length} santri`, icon: "📅", cls: "k-orange", role: null },
+    { label: "Total Santri", value: santriUsers.length, note: "Akun aktif", icon: "school", cls: "k-blue", role: "santri" as Role | null },
+    { label: "Total Ustad", value: ustadUsers.length, note: "Tenaga pengajar", icon: "cast_for_education", cls: "k-green", role: "ustad" as Role | null },
+    { label: "Total Admin", value: adminUsers.length, note: "Pengelola sistem", icon: "shield_person", cls: "k-purple", role: "admin" as Role | null },
+    { label: "Hadir Hari Ini", value: `${todayHadirPct}%`, note: `${todayCounts[0].count} dari ${visibleSantri.length} santri`, icon: "event_available", cls: "k-orange", role: null },
     isAdmin
-      ? { label: "Pendaftar", value: pendaftaranSantri.length, note: "Calon santri masuk", icon: "📝", cls: "k-teal", role: null }
-      : { label: "Pengumuman", value: announcements.length, note: "Informasi terbaru", icon: "📢", cls: "k-teal", role: null }
+      ? { label: "Pendaftar", value: pendaftaranSantri.length, note: "Calon santri masuk", icon: "app_registration", cls: "k-teal", role: null }
+      : { label: "Pengumuman", value: announcements.length, note: "Informasi terbaru", icon: "campaign", cls: "k-teal", role: null }
   ];
 
   $: santriReportPemasukan = santriReportEntries.filter(e => e.kind === "pemasukan").reduce((t, e) => t + Number(e.amount || 0), 0);
@@ -592,24 +593,67 @@
         : window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
     );
 
+    // =========================================
+    // KEAMANAN HALAMAN ADMIN
+    // Hanya akun dengan role "admin" yang boleh masuk.
+    // =========================================
     const storedUser = localStorage.getItem("user");
-    if (!storedUser) { goto("/login"); return; }
+
+    if (!storedUser) {
+      await goto("/login", { replaceState: true });
+      return;
+    }
 
     try {
-      currentUser = JSON.parse(storedUser);
-    } catch {
+      const parsedUser = JSON.parse(storedUser);
+
+      if (!parsedUser?.id || !parsedUser?.role) {
+        localStorage.removeItem("user");
+        await goto("/login", { replaceState: true });
+        return;
+      }
+
+      const role = String(parsedUser.role).toLowerCase().trim();
+
+      if (role !== "admin") {
+        // Santri dan ustad tidak boleh membuka dashboard admin.
+        // Hapus sesi lokal yang salah lalu arahkan ke login.
+        localStorage.removeItem("user");
+        await goto("/login", { replaceState: true });
+        return;
+      }
+
+      // Normalisasi sesi agar role seperti "Admin" atau "ADMIN" tetap dikenali.
+      // ID juga dibuat number supaya perbandingan ID konsisten dengan data Supabase.
+      currentUser = {
+        ...parsedUser,
+        id: Number(parsedUser.id),
+        role: role as Role
+      } as User;
+    } catch (error) {
+      console.error("Data sesi tidak valid:", error);
       localStorage.removeItem("user");
-      goto("/login");
+      currentUser = null;
+      await goto("/login", { replaceState: true });
       return;
     }
 
     // Pastikan nilai reaktif (isAdmin dll.) sudah terhitung sebelum
-    // memuat data. Sebelumnya loadPendaftaranSantri() selalu berhenti
-    // karena isAdmin belum terisi pada saat onMount berjalan.
+    // memuat data dashboard.
     await tick();
 
-    const jobs = [loadClasses(), loadUsers(), loadEntries(), loadSPPData(), loadAttendance(), loadSchedules(), loadAnnouncements()];
+    const jobs = [
+      loadClasses(),
+      loadUsers(),
+      loadEntries(),
+      loadSPPData(),
+      loadAttendance(),
+      loadSchedules(),
+      loadAnnouncements()
+    ];
+
     if (isAdmin) jobs.push(loadPendaftaranSantri());
+
     await Promise.all(jobs);
   });
 
@@ -699,10 +743,15 @@
     if (view === "pendaftaran" && pendaftaranSantri.length === 0) await loadPendaftaranSantri();
   }
 
-  function logout() {
+  async function logout() {
     stopQrScanner();
+
+    // Hapus sesi lokal sebelum kembali ke halaman login.
     localStorage.removeItem("user");
-    goto("/login");
+    currentUser = null;
+    sidebarOpen = false;
+
+    await goto("/login", { replaceState: true });
   }
 
   /* =========================
@@ -1398,28 +1447,42 @@
   ========================= */
 
   async function loadPendaftaranSantri() {
-    if (!isAdmin) return;
+    if (!isAdmin) {
+      showToast("Menu pendaftaran hanya dapat dibuka oleh admin. Periksa role akun yang sedang login.", true);
+      return;
+    }
+
     loadingPendaftaran = true;
     try {
-      // Ambil bertahap agar tidak terpotong batas baris per query Supabase.
+      // Tabel public.pendaftaran_santri yang terlihat di Supabase memakai
+      // kolom id (int8) sebagai primary key. Urutkan dengan id, bukan
+      // created_at, karena created_at belum tentu tersedia pada tabel ini.
       const all: PendaftaranSantri[] = [];
-      const size = 1000;
+      const size = 500;
       let from = 0;
+
       while (true) {
         const { data, error } = await supabase
-          .from("pendaftaran_santri").select("*")
-          .order("created_at", { ascending: false })
+          .from("pendaftaran_santri")
+          .select("*")
+          .order("id", { ascending: false })
           .range(from, from + size - 1);
+
         if (error) throw error;
         const page = (data || []) as PendaftaranSantri[];
         all.push(...page);
         if (page.length < size) break;
         from += size;
       }
+
       pendaftaranSantri = all;
+      if (all.length === 0) {
+        showToast("Data pendaftaran belum ditemukan. Pastikan formulir menyimpan data ke tabel pendaftaran_santri.");
+      }
     } catch (error: any) {
       console.error("Gagal memuat pendaftaran santri:", error);
-      showToast("Gagal memuat pendaftaran santri: " + (error?.message || "Terjadi kesalahan."), true);
+      const detail = error?.message || "Terjadi kesalahan yang tidak diketahui.";
+      showToast("Gagal memuat pendaftaran: " + detail + ". Periksa tabel pendaftaran_santri dan kebijakan RLS Supabase.", true);
       pendaftaranSantri = [];
     } finally {
       loadingPendaftaran = false;
@@ -1456,9 +1519,9 @@
 
   function docsOf(p: PendaftaranSantri) {
     return [
-      { title: "Bukti Pembayaran", icon: "💳", url: p.bukti_pembayaran, file: "bukti-pembayaran" },
-      { title: "Kartu Keluarga", icon: "🏠", url: p.kk_path, file: "kartu-keluarga" },
-      { title: "KTP", icon: "🪪", url: p.ktp_path, file: "ktp" }
+      { title: "Bukti Pembayaran", icon: "payments", url: p.bukti_pembayaran, file: "bukti-pembayaran" },
+      { title: "Kartu Keluarga", icon: "home", url: p.kk_path, file: "kartu-keluarga" },
+      { title: "KTP", icon: "badge", url: p.ktp_path, file: "ktp" }
     ];
   }
 
@@ -1550,7 +1613,7 @@
   <!-- ================= SIDEBAR ================= -->
   <aside class="sidebar" class:open={sidebarOpen}>
     <div class="brand">
-      <div class="brand-mark">🕌</div>
+      <div class="brand-mark"><img src="/logo.png" alt="Logo Daarulhikam" /></div>
       <div>
         <h2>Daarulhikam</h2>
         <p>Sistem Informasi Pesantren</p>
@@ -1560,13 +1623,13 @@
     <nav class="nav" aria-label="Menu utama">
       {#each visibleNav as item}
         <button class="nav-item" class:active={activeView === item.view} on:click={() => changeView(item.view)}>
-          <span class="nav-icon">{item.icon}</span>{item.label}
+          <span class="material-symbols-rounded nav-icon" aria-hidden="true">{item.icon}</span>{item.label}
         </button>
       {/each}
     </nav>
 
     <div class="quote-card">
-      <div class="quote-trophy">🏆</div>
+      <div class="quote-trophy material-symbols-rounded">workspace_premium</div>
       <p>“Ilmu adalah kunci kemajuan. Terus belajar, terus bertumbuh.”</p>
     </div>
 
@@ -1611,7 +1674,10 @@
           </div>
         </div>
 
-        <button class="icon-btn logout-top" title="Keluar" aria-label="Keluar" on:click={logout}>🚪</button>
+        <button class="logout-button" title="Logout dari akun admin" on:click={logout}>
+          <span aria-hidden="true">🚪</span>
+          <span>Logout</span>
+        </button>
       </div>
     </header>
 
@@ -1627,7 +1693,7 @@
         <div class="kpi-grid">
           {#each kpis as k}
             <button type="button" class="kpi {k.cls}" disabled={!k.role || !isAdmin} on:click={() => k.role && openRoleModal(k.role)}>
-              <span class="kpi-icon">{k.icon}</span>
+              <span class="material-symbols-rounded kpi-icon" aria-hidden="true">{k.icon}</span>
               <span class="kpi-body">
                 <small>{k.label}</small>
                 <strong>{k.value}</strong>
@@ -1870,7 +1936,7 @@
           <div class="panel-head">
             <div>
               <h3 class="panel-title">👥 Kelola User</h3>
-              <p class="panel-sub">Tambah, edit, atau hapus santri, ustad, dan admin.</p>
+              <p class="panel-sub">Tambah, edit, atau hapus akun santri, ustad, admin, dan kasir.</p>
             </div>
             <div class="actions">
               <button class="btn primary" on:click={openAddUserModal}>➕ Tambah User</button>
@@ -2616,7 +2682,7 @@
         <input type="password" placeholder="Ulangi password" bind:value={formConfirmPassword} disabled={isSavingUser} on:keydown={(e) => { if (e.key === "Enter") saveUser(); }} /></label>
       <label class="field"><span>Role</span>
         <select bind:value={formRole} on:change={handleRoleChange} disabled={isSavingUser}>
-          <option value="santri">Santri</option><option value="ustad">Ustad / Pengajar</option><option value="admin">Admin</option>
+          <option value="santri">Santri</option><option value="ustad">Ustad / Pengajar</option><option value="kasir">Kasir</option><option value="admin">Admin</option>
         </select></label>
 
       {#if formRole === "santri"}
@@ -2745,22 +2811,23 @@
 {/if}
 
 <style>
+  @import url("https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0,0&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
   /* =========================================================
      TOKEN WARNA — terang (default) dan gelap
   ========================================================= */
   :global(:root) {
-    --page: linear-gradient(135deg, #e6e9ff 0%, #efe7ff 55%, #e3f1ff 100%);
-    --surface: #f5f7fd;
+    --page: linear-gradient(135deg, #eff8ff 0%, #e5f3ff 52%, #f4faff 100%);
+    --surface: #f7fbff;
     --card: #ffffff;
-    --card-alt: #f1f4fb;
+    --card-alt: #eef7ff;
     --text: #172033;
     --muted: #64708a;
-    --border: #e2e7f2;
-    --track: #e5e9f4;
-    --accent: #2f5bea;
-    --accent-soft: #e8eeff;
+    --border: #dcecf8;
+    --track: #e3f0fa;
+    --accent: #55a9e8;
+    --accent-soft: #e3f3ff;
     --accent-text: #ffffff;
-    --head-bg: #131c4a;
+    --head-bg: #d9efff;
     --head-text: #ffffff;
     --pos: #15803d;
     --neg: #dc2626;
@@ -2769,8 +2836,8 @@
     --warn-text: #9a3412;
     --shadow: 0 6px 24px rgba(30, 41, 90, 0.08);
     --overlay: rgba(10, 15, 40, 0.6);
-    --side-1: #0c1440;
-    --side-2: #070b26;
+    --side-1: #d9efff;
+    --side-2: #bfe3fb;
     color-scheme: light;
   }
 
@@ -2783,8 +2850,8 @@
     --muted: #96a0c0;
     --border: #272f55;
     --track: #262e54;
-    --accent: #6c8cff;
-    --accent-soft: #212b5c;
+    --accent: #79bdf0;
+    --accent-soft: #1d3850;
     --accent-text: #0a0f26;
     --head-bg: #0a0f2c;
     --head-text: #e8ecfa;
@@ -2824,36 +2891,38 @@
     padding: 20px 14px 16px;
     border-radius: 24px;
     background: linear-gradient(180deg, var(--side-1), var(--side-2));
-    color: #fff; z-index: 100; overflow-y: auto;
+    color: #17466b; z-index: 100; overflow-y: auto;
     box-shadow: var(--shadow);
   }
   .brand { display: flex; align-items: center; gap: 11px; padding: 0 6px; }
-  .brand-mark { font-size: 22px; background: rgba(255, 255, 255, 0.12); border-radius: 12px; padding: 8px; }
+  .brand-mark { display:grid; place-items:center; width:46px; height:46px; overflow:hidden; background:rgba(255,255,255,.82); border:1px solid rgba(80,160,215,.18); border-radius:14px; padding:5px; box-shadow:0 5px 16px rgba(38,119,174,.12); }
+  .brand-mark img { display:block; width:100%; height:100%; object-fit:contain; }
   .brand h2 { margin: 0; font-size: 17px; letter-spacing: 0.2px; }
-  .brand p { margin: 2px 0 0; font-size: 10.5px; opacity: 0.7; }
+  .brand p { margin: 2px 0 0; font-size: 10.5px; color:#47718e; opacity:1; }
 
   .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
   .nav-item {
     display: flex; align-items: center; gap: 11px; width: 100%;
-    border: 0; background: transparent; color: rgba(255, 255, 255, 0.78);
+    border: 0; background: transparent; color: #315d7b;
     text-align: left; padding: 11px 12px; border-radius: 12px;
     font-size: 13.5px; font-weight: 500; cursor: pointer; transition: background 0.15s, color 0.15s;
   }
-  .nav-item:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
-  .nav-item.active { background: linear-gradient(90deg, #2563eb, #3b82f6); color: #fff; font-weight: 700; box-shadow: 0 6px 16px rgba(37, 99, 235, 0.45); }
-  .nav-icon { width: 22px; text-align: center; }
+  .nav-item:hover { background: rgba(255,255,255,.72); color:#17466b; }
+  .nav-item.active { background:linear-gradient(110deg,#69b8ed,#8bcdf5); color:#103d60; font-weight:800; box-shadow:0 7px 18px rgba(64,151,207,.22); }
+  .nav-icon { width:22px; text-align:center; font-size:21px; font-weight:400; }
+  .material-symbols-rounded { font-family:"Material Symbols Rounded"; font-weight:normal; font-style:normal; font-size:22px; line-height:1; letter-spacing:normal; text-transform:none; display:inline-flex; white-space:nowrap; direction:ltr; -webkit-font-feature-settings:"liga"; -webkit-font-smoothing:antialiased; font-feature-settings:"liga"; font-variation-settings:"FILL" 0,"wght" 400,"GRAD" 0,"opsz" 24; }
 
   .quote-card {
     padding: 14px; border-radius: 16px; text-align: center;
-    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.12);
+    background:rgba(255,255,255,.55); border:1px solid rgba(76,151,199,.18);
   }
-  .quote-trophy { font-size: 26px; }
+  .quote-trophy { font-size:28px; color:#2c83bd; }
   .quote-card p { margin: 6px 0 0; font-size: 12px; line-height: 1.55; opacity: 0.88; }
   .logout-side {
     border: 0; padding: 11px; border-radius: 12px; cursor: pointer;
-    background: rgba(239, 68, 68, 0.22); color: #fff; font-weight: 600; font-size: 13px;
+    background:rgba(255,255,255,.72); color: #a52d3b; font-weight: 700; font-size: 13px;
   }
-  .logout-side:hover { background: rgba(239, 68, 68, 0.38); }
+  .logout-side:hover { background:#ffe8eb; }
   .overlay { display: none; }
 
   .main {
@@ -2883,6 +2952,30 @@
     background: var(--accent); color: var(--accent-text); border: 0;
   }
   .icon-btn.logout-top { background: var(--card); border: 1px solid var(--border); color: var(--text); }
+  .logout-button {
+    min-height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 15px;
+    border: 1px solid #fecaca;
+    border-radius: 12px;
+    background: #fff1f2;
+    color: #dc2626;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: background .2s ease, transform .2s ease;
+  }
+  .logout-button:hover {
+    background: #fee2e2;
+    transform: translateY(-1px);
+  }
+  .logout-button:focus-visible {
+    outline: 2px solid #dc2626;
+    outline-offset: 3px;
+  }
   .user-chip { display: flex; align-items: center; gap: 9px; padding: 5px 12px 5px 6px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
   .user-chip strong { display: block; font-size: 13px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .user-chip small { color: var(--muted); font-size: 11px; text-transform: capitalize; }
@@ -3275,4 +3368,19 @@
   @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; }
   }
+  /* Polesan visual: biru muda, lembut, dan konsisten */
+  .main { box-shadow:0 14px 42px rgba(57,119,164,.08); }
+  .panel, .box, .kpi, .day-card, .news-card, .qr-card { border-color:var(--border); }
+  .panel { box-shadow:0 5px 18px rgba(57,119,164,.045); }
+  .kpi { transition:transform .18s ease, box-shadow .18s ease; }
+  .kpi:hover { transform:translateY(-2px); box-shadow:0 10px 24px rgba(57,119,164,.12); }
+  .btn.primary { background:linear-gradient(110deg,#55a9e8,#83c8f3); color:#103d60; border-color:transparent; }
+  .btn.primary:hover { filter:brightness(.98); }
+  .avatar { background:#dff2ff; color:#236b9d; }
+  .kpi-icon { font-size:27px; color:#398fc8; }
+
+  /* Semua ikon menggunakan warna hitam */
+  .material-symbols-rounded, .nav-icon, .kpi-icon, .quote-trophy { color:#111111 !important; }
+  @media (max-width:860px) { .sidebar { background:linear-gradient(180deg,#e5f5ff,#cdeaff); } }
+
 </style>
