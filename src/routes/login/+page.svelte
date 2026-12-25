@@ -140,10 +140,24 @@
       mood = "happy";
       message = "Login berhasil!";
 
-      // Pengarahan berdasarkan role
-      const target =
-        data.role === "admin" ? "/dashboard" : data.role === "ustad" ? "/ustad" : "/santri";
-      setTimeout(() => goto(target), 900);
+      // Pengarahan berdasarkan role akun
+      const roleTargets: Record<string, string> = {
+        admin: "/dashboard",
+        ustad: "/ustad",
+        santri: "/santri",
+        kasir: "/market"
+      };
+
+      const target = roleTargets[String(data.role || "").toLowerCase()];
+
+      // Tolak role yang belum dikenali agar tidak salah diarahkan.
+      if (!target) {
+        localStorage.removeItem("user");
+        fail("Role akun tidak dikenali. Hubungi administrator.");
+        return;
+      }
+
+      setTimeout(() => goto(target), 700);
     } catch {
       fail("Terjadi kesalahan, coba lagi.");
     } finally {
