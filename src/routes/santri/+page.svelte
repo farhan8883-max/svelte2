@@ -13,7 +13,7 @@
 
   type Section =
     | "home" | "keuangan" | "barcode" | "absensi" | "jadwal"
-    | "pengumuman" | "prestasi" | "spp" | "nilai" | "ngaji" | "peraturan";
+    | "pengumuman" | "spp" | "nilai" | "ngaji" | "peraturan";
 
   interface UserData {
     id: number;
@@ -38,7 +38,6 @@
   interface Pengumuman { id: number; title: string; content: string; created_at: string; }
   interface SPPItem { bulan: string; key: string; tahun: number; status: "lunas" | "belum_lunas"; jatuh_tempo: string; detail?: { paid_at: string; description: string | null; amount: number | null } | null; }
   interface JadwalItem { hari: string; kegiatan: string; waktu: string; }
-  interface PrestasiItem { tahun: string; judul: string; tingkat: string; }
   interface StudentGrade {
     id: number; user_id: number; class_id: number; academic_year: string; semester: number; subject: string;
     nilai_tugas: number | null; nilai_ulangan_harian: number | null; nilai_pts: number | null;
@@ -79,17 +78,14 @@
     { section: "ngaji", label: "Halaqah Ngaji", icon: "menu_book", tone: "blue" },
     { section: "jadwal", label: "Jadwal", icon: "schedule", tone: "cyan" },
     { section: "pengumuman", label: "Maklumat", icon: "campaign", tone: "amber" },
-    { section: "prestasi", label: "Prestasi", icon: "emoji_events", tone: "yellow" },
     { section: "nilai", label: "Raport Nilai", icon: "assignment", tone: "purple" },
     { section: "barcode", label: "Digital Card", icon: "badge", tone: "blue" },
     { section: "peraturan", label: "Peraturan Pondok", icon: "gavel", tone: "indigo" },
-    { section: "topup", label: "Isi Saldo", icon: "bolt", tone: "sky" }
   ];
 
   const bannerList: BannerItem[] = [
     { image: "/images/foto.png", title: "Informasi Kepesantrenan", description: "Dapatkan maklumat dan agenda resmi santri terkini.", buttonText: "Buka Berita", section: "pengumuman" },
     { image: "/images/foto1.png", title: "Layanan SPP Digital", description: "Bayar dan pantau rekapitulasi SPP bulanan tanpa antre.", buttonText: "Cek Status", section: "spp" },
-    { image: "/images/foto2.png", title: "Pancaran Prestasi", description: "Inspirasi capaian musabaqah dan keilmuan para santri.", buttonText: "Jelajahi", section: "prestasi" }
   ];
 
   const jadwalList: JadwalItem[] = [
@@ -102,10 +98,7 @@
     { hari: "Ahad", kegiatan: "Riyadhah & Kerja Bakti Pesantren", waktu: "Sepanjang Hari" }
   ];
 
-  const prestasiList: PrestasiItem[] = [
-    { tahun: "2026", judul: "Juara 1 MHQ 30 Juz Tingkat Remaja", tingkat: "Tingkat Provinsi" },
-    { tahun: "2025", judul: "Juara 2 Debat Bahasa Arab Pesantren", tingkat: "Tingkat Nasional" }
-  ];
+
 
   /* ===================== THEME & STATE ===================== */
 
@@ -124,6 +117,7 @@
   let editNama = "";
   let avatarUrl = "";
   let avatarUploading = false;
+  let qrImage = "";
   let authUserId = "";
   let keuanganSearch = "";
   let sppSearch = "";
@@ -241,6 +235,40 @@
 
   /* ===================== NOTIFIKASI TERSIMPAN DI SUPABASE ===================== */
 
+  // Normalisasi tujuan notifikasi. Nilai section dari database bisa berbeda
+  // penulisan (mis. tabungan, pembayaran_spp, atau absensi_santri).
+  function resolveNotificationSection(rawSection: unknown, title = "", text = ""): Section {
+    const raw = String(rawSection ?? "").toLowerCase().trim();
+    const content = `${raw} ${title} ${text}`.toLowerCase();
+    const key = raw.replace(/[\s-]+/g, "_");
+
+    const aliases: Record<string, Section> = {
+      home: "home", beranda: "home", dashboard: "home",
+      keuangan: "keuangan", tabungan: "keuangan", transaksi: "keuangan", riwayat_tabungan: "keuangan",
+      spp: "spp", pembayaran_spp: "spp", spp_santri: "spp", tagihan_spp: "spp",
+      pembayaran: "spp", tagihan: "spp",
+      barcode: "barcode", qr: "barcode", qr_code: "barcode", kartu_qr: "barcode", digital_card: "barcode",
+      absensi: "absensi", presensi: "absensi", attendance: "absensi", absensi_santri: "absensi",
+      ngaji: "ngaji", halaqah: "ngaji", halaqah_ngaji: "ngaji", absensi_ngaji: "ngaji",
+      jadwal: "jadwal", schedule: "jadwal",
+      pengumuman: "pengumuman", maklumat: "pengumuman", announcement: "pengumuman", berita: "pengumuman",
+      nilai: "nilai", raport: "nilai", rapor: "nilai", raport_nilai: "nilai", grades: "nilai",
+      peraturan: "peraturan", tata_tertib: "peraturan", aturan: "peraturan"
+    };
+
+    if (aliases[key]) return aliases[key];
+    if (/spp|tagihan|jatuh tempo|pembayaran spp/.test(content)) return "spp";
+    if (/tabungan|saldo|transaksi|pengeluaran|pemasukan|jajan/.test(content)) return "keuangan";
+    if (/absen|presensi|kehadiran/.test(content)) return "absensi";
+    if (/ngaji|halaqah|setoran|tilawah/.test(content)) return "ngaji";
+    if (/jadwal|kegiatan harian/.test(content)) return "jadwal";
+    if (/nilai|raport|rapor|hasil belajar/.test(content)) return "nilai";
+    if (/barcode|qr code|kartu santri/.test(content)) return "barcode";
+    if (/peraturan|tata tertib/.test(content)) return "peraturan";
+    if (/pengumuman|maklumat|informasi|berita/.test(content)) return "pengumuman";
+    return "home";
+  }
+
   async function loadNotifications() {
     if (!user?.id) return;
 
@@ -261,7 +289,7 @@
       id: String(row.id),
       title: row.title,
       text: row.message,
-      section: (row.section || "home") as Section,
+      section: resolveNotificationSection(row.section, row.title || "", row.message || ""),
       created_at: row.created_at,
       is_read: Boolean(row.is_read)
     }));
@@ -288,24 +316,32 @@
   }
 
   async function openNotification(item: AppNotification) {
+    // Tutup dropdown dan tandai sudah dibaca secara langsung agar badge
+    // segera berubah, tanpa menunggu balasan server.
     showNotifications = false;
+    if (!item.is_read) {
+      notifications = notifications.map((n) =>
+        n.id === item.id ? { ...n, is_read: true } : n
+      );
+      seenIds = new Set([...seenIds, item.id]);
 
-    if (user?.id && !item.is_read) {
-      const { error } = await supabase
-        .from("santri_notifications")
-        .update({ is_read: true })
-        .eq("id", item.id)
-        .eq("user_id", user.id);
-
-      if (!error) {
-        notifications = notifications.map((n) =>
-          n.id === item.id ? { ...n, is_read: true } : n
-        );
-        seenIds = new Set([...seenIds, item.id]);
+      if (user?.id) {
+        // Simpan status dibaca di latar belakang supaya perpindahan halaman
+        // tidak tertahan oleh proses update database.
+        void supabase
+          .from("santri_notifications")
+          .update({ is_read: true })
+          .eq("id", item.id)
+          .eq("user_id", user.id)
+          .then(({ error }) => {
+            if (error) console.error("Gagal menandai notifikasi dibaca:", error);
+          });
       }
     }
 
-    await switchSection(item.section);
+    // Pindah langsung ke bagian yang mengalami perubahan dan muat ulang datanya.
+    await switchSection(resolveNotificationSection(item.section, item.title, item.text));
+    showToast(`Membuka: ${item.title || "pembaruan"}`);
   }
 
   function setupRealtime() {
@@ -569,12 +605,12 @@
     if (!user?.id) return;
     await tick();
 
-    const canvas = document.getElementById("santri-qr-main") as HTMLCanvasElement | null;
-    if (!canvas) return;
-
-    // Payload disesuaikan dengan skema pembacaan QR pada Role Ustadz (attendance & scanner)
+    // Payload JSON mempertahankan field user_id dan id yang dipakai scanner
+    // absensi ustadz/admin. Kode QR mengikuti format halaman Barcode Daarulhikam.
     const payload = JSON.stringify({
       type: "SANTRI",
+      qr_code: `QR-${user.id}`,
+      barcode: `QR-${user.id}`,
       user_id: user.id,
       id: user.id,
       nama: user.nama || user.username || displayName,
@@ -584,16 +620,15 @@
     });
 
     try {
-      await QRCode.toCanvas(canvas, payload, {
+      qrImage = await QRCode.toDataURL(payload, {
         width: 260,
         margin: 2,
         errorCorrectionLevel: "H",
-        color: {
-          dark: isDarkMode ? "#0b192c" : "#0f172a",
-          light: "#ffffff"
-        }
+        type: "image/png",
+        color: { dark: "#000000", light: "#ffffff" }
       });
     } catch (error) {
+      qrImage = "";
       console.error("Gagal membuat QR santri:", error);
     }
   }
@@ -766,6 +801,144 @@
   .rules-list p { color:#64748b; font-size:.83rem; line-height:1.65; margin:7px 0 0; }
   .rules-footnote { color:#64748b; font-size:.76rem; line-height:1.5; margin-top:14px; }
   @media(max-width:650px) { .finance-row { align-items:flex-start; flex-direction:column; gap:9px; } .rules-list { grid-template-columns:1fr; } .rules-mark { display:none; } }
+
+
+
+  /* ===== REVISI RESPONSIVE PEMBAYARAN, TABUNGAN & SPP ===== */
+  .modal-center {
+    align-items: stretch !important;
+    justify-content: stretch !important;
+    padding: 0 !important;
+  }
+  .modal-center .modal-glass-box {
+    width: 100vw !important;
+    max-width: none !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    min-height: 100dvh !important;
+    margin: 0 !important;
+    padding: clamp(16px, 3vw, 42px) !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-center .sheet-panel-header,
+  .modal-center .student-ref-banner,
+  .modal-center .dialog-instruction,
+  .modal-center .rekening-cards-stack,
+  .modal-center > .modal-glass-box > .btn-action-primary {
+    width: min(100%, 1080px) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+  }
+  .modal-center .sheet-panel-header { flex: 0 0 auto; }
+  .modal-center .student-ref-banner {
+    box-sizing: border-box;
+    padding: clamp(16px, 2.5vw, 26px);
+    gap: 16px;
+    border-radius: 0 !important;
+    overflow-wrap: anywhere;
+  }
+  .modal-center .dialog-instruction {
+    line-height: 1.7;
+    font-size: clamp(.9rem, 1.2vw, 1rem);
+  }
+  .modal-center .rekening-cards-stack {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .modal-center .bank-glass-tile {
+    min-width: 0;
+    border-radius: 0 !important;
+    padding: clamp(16px, 2vw, 24px);
+  }
+  .modal-center .bank-name-wrap { min-width: 0; overflow-wrap: anywhere; }
+  .modal-center .bank-digits-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .modal-center .digits-number { min-width: 0; overflow-wrap: anywhere; font-size: clamp(1.05rem, 2vw, 1.4rem); }
+  .modal-center .btn-action-primary { max-width: 1080px; margin-top: 22px !important; border-radius: 0 !important; }
+
+  /* Lebarkan area isi Tabungan dan SPP; hilangkan panel ber-radius. */
+  .modern-app .page-box {
+    width: 100%;
+    max-width: none;
+    border-radius: 0 !important;
+    padding: clamp(18px, 3vw, 36px) !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+  .modern-app .page-box:has(.spp-overview-grid),
+  .modern-app .page-box:has(.finance-list) {
+    width: 100%;
+    max-width: none;
+    border-radius: 0 !important;
+  }
+  .modern-app .spp-overview-grid { gap: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modern-app .spp-kpi-card {
+    min-height: 116px;
+    justify-content: center;
+    padding: 24px clamp(16px, 2.5vw, 32px);
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .modern-app .kpi-label { font-size: .88rem; }
+  .modern-app .kpi-value { font-size: clamp(1.35rem, 2.2vw, 1.8rem); }
+  .modern-app .segmented-control-bar {
+    width: 100%;
+    border-radius: 0 !important;
+    padding: 4px;
+    gap: 4px;
+  }
+  .modern-app .seg-btn { min-height: 46px; font-size: .9rem; border-radius: 0 !important; }
+  .modern-app .search-line { border-radius: 0 !important; min-height: 50px; }
+  .modern-app .spp-entry-card {
+    width: 100%;
+    min-height: 86px;
+    padding: 22px 8px !important;
+    border-radius: 0 !important;
+    border-bottom: 1px solid #e8edf4 !important;
+    gap: 16px;
+  }
+  .modern-app .spp-title { font-size: 1.08rem; }
+  .modern-app .badge-status-paid,
+  .modern-app .badge-status-unpaid { font-size: .85rem; }
+  .modern-app .btn-spp-action { border-radius: 0 !important; padding: 11px 18px; font-size: .86rem; }
+  .modern-app .finance-row {
+    min-height: 84px;
+    padding: 22px 8px;
+    border-bottom: 1px solid #e8edf4 !important;
+  }
+  .modern-app .finance-row-main strong { font-size: 1.02rem; }
+  .modern-app .finance-row-main span,
+  .modern-app .finance-row-main small { font-size: .84rem; }
+  .modern-app .finance-amount { font-size: 1rem; }
+  .modern-app .recap-total-strip { border-radius: 0 !important; padding: 22px clamp(16px, 2vw, 28px); font-size: 1rem; }
+
+  @media (max-width: 700px) {
+    .modal-center .modal-glass-box { padding: 16px !important; }
+    .modal-center .rekening-cards-stack { grid-template-columns: 1fr; gap: 12px; }
+    .modal-center .student-ref-banner { align-items: flex-start; }
+    .modal-center .bank-digits-row { justify-content: space-between; }
+    .modal-center .btn-action-primary { width: 100%; }
+    .modern-app .page-box { padding: 16px !important; }
+    .modern-app .spp-overview-grid { grid-template-columns: 1fr; gap: 0; }
+    .modern-app .spp-kpi-card { min-height: 94px; }
+    .modern-app .spp-entry-card { align-items: flex-start; flex-direction: column; }
+    .modern-app .btn-spp-action { width: 100%; }
+    .modern-app .segmented-control-bar { overflow-x: auto; }
+    .modern-app .seg-btn { flex: 0 0 auto; }
+  }
+  @media (max-width: 380px) {
+    .modal-center .sheet-panel-header h3 { font-size: 1rem; }
+    .modal-center .student-ref-banner { padding: 14px; }
+    .modal-center .digits-number { font-size: 1rem; }
+    .modern-app .page-title { font-size: 1.2rem; }
+  }
 
 </style></head><body>
 <div class="no-print" style="text-align:right;margin-bottom:16px">
@@ -1012,7 +1185,7 @@
           <section class="card-glass services-section">
             <div class="section-title-wrap">
               <h3>Layanan Akademik & Pondok</h3>
-              <span class="badge-subtle">11 Fitur Terintegrasi</span>
+              <span class="badge-subtle">{menuItems.length} Fitur Terintegrasi</span>
             </div>
 
             <div class="services-app-grid">
@@ -1335,26 +1508,6 @@
       </div>
     {/if}
 
-    <!-- SECTION: PRESTASI -->
-    {#if activeSection === "prestasi"}
-      <div class="card-glass page-box">
-        <h2 class="page-title">Catatan Prestasi Santri</h2>
-        <p class="page-subtitle">Jejak musabaqah dan kejuaraan yang mengharumkan nama pesantren.</p>
-
-        <div class="achievement-stream">
-          {#each prestasiList as item}
-            <div class="achievement-glass-card">
-              <div class="trophy-badge material-symbols-rounded">emoji_events</div>
-              <div class="achievement-meta">
-                <h4 class="achievement-header">{item.judul}</h4>
-                <p class="achievement-level">{item.tingkat} • Tahun {item.tahun}</p>
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
     <!-- SECTION: ABSENSI -->
     {#if activeSection === "absensi"}
       <div class="card-glass page-box">
@@ -1489,58 +1642,43 @@
       </div>
     {/if}
 
-    <!-- SECTION: BARCODE / DIGITAL ID -->
+    <!-- SECTION: BARCODE / DIGITAL CARD -->
     {#if activeSection === "barcode"}
-      <div class="card-glass page-box text-center">
-        <h2 class="page-title">Digital Identity Card Santri</h2>
-        <p class="page-subtitle">Barcode dan identitas ini telah disinkronkan langsung dengan scanner di perangkat Ustadz.</p>
+      <section class="barcode-page">
+        <div class="barcode-page-heading">
+          <h2 class="page-title">Kartu QR Santri</h2>
+          <p class="page-subtitle">QR pribadi santri untuk absensi Daarulhikam</p>
+        </div>
 
-        <div class="digital-student-card">
-          <div class="id-card-top-header">
-            <div class="id-logo-stamp">MS</div>
-            <div class="id-brand-text">
-              <strong>MySantri Identity</strong>
-              <small>Pondok Pesantren Daarulhikam</small>
+        <div class="qr-grid">
+          <article class="qr-card">
+            <div class="barcode-student-heading">
+              <div class="barcode-avatar">
+                {#if avatarUrl}
+                  <img src={avatarUrl} alt="Foto {displayName}" />
+                {:else}
+                  {initial}
+                {/if}
+              </div>
+              <div class="barcode-student-name">
+                <h3>{displayName}</h3>
+                <p>Santri Daarulhikam</p>
+              </div>
             </div>
-          </div>
 
-          <div class="id-card-body-row">
-            <div class="id-avatar-circle">
-              {#if avatarUrl}
-                <img src={avatarUrl} alt="Foto santri" />
+            <div class="qr-img">
+              {#if qrImage}
+                <img src={qrImage} alt="QR Code Santri {displayName}" />
               {:else}
-                {initial}
+                <div class="qr-loading">Menyiapkan QR Code...</div>
               {/if}
             </div>
-            <div class="id-text-info">
-              <h3>{displayName}</h3>
-              <div class="id-number">NIS: SANTRI-{user?.id}</div>
-              <div class="id-class-badge">Halaqah / Kelas: <b>{kelasLabel}</b></div>
-            </div>
-          </div>
 
-          <div class="qr-canvas-holder">
-            <canvas id="santri-qr-main" aria-label="QR Code Identitas Santri"></canvas>
-          </div>
-
-          <!-- DETAIL KELAS & VERIFIKASI USTADZ -->
-          <div class="qr-info-detail-box">
-            <div class="detail-row">
-              <span class="detail-label">Status Presensi:</span>
-              <span class="detail-val text-blue">● Siap Scan</span>
-            </div>
-            <div class="detail-row">
-              <span class="detail-label">Kelas Terdaftar:</span>
-              <span class="detail-val"><b>{kelasLabel}</b></span>
-            </div>
-          </div>
-
-          <div class="qr-security-footer">
-            <span class="verified-icon material-symbols-rounded">verified_user</span>
-            <span>QR Terhubung Otomatis ke Sistem Scanner Ustadz</span>
-          </div>
+            <div class="qr-code">QR - {user?.id}</div>
+            <p class="barcode-card-caption">Scan QR ini untuk melakukan presensi santri.</p>
+          </article>
         </div>
-      </div>
+      </section>
     {/if}
   </main>
 
@@ -2457,101 +2595,124 @@
   .status-chip.sakit { background: rgba(245, 158, 11, 0.15); color: #d97706; }
   .status-chip.alpa { background: var(--state-danger-soft); color: var(--state-danger); }
 
-  /* DIGITAL CARD & QR SCANNER USTADZ COMPATIBLE */
-  .digital-student-card {
-    max-width: 390px;
-    margin: 20px auto 0;
-    background: var(--surface-card);
-    border: 1px solid var(--border-glass);
-    border-radius: 26px;
-    box-shadow: var(--shadow-lg);
-    overflow: hidden;
+  /* KARTU QR SANTRI - FORMAT GRID BARCODE DAARULHIKAM */
+  .barcode-page {
+    width: 100%;
+    min-height: 100%;
+    padding: 8px 2px 110px;
+  }
+  .barcode-page-heading {
+    margin: 0 0 20px;
     text-align: left;
   }
-  .id-card-top-header {
-    background: var(--card-gradient);
-    color: #fff;
-    padding: 16px 20px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
+  .barcode-page-heading .page-title {
+    margin: 0 0 5px;
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    font-weight: 850;
+    color: var(--text-main);
   }
-  .id-logo-stamp {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 800;
+  .barcode-page-heading .page-subtitle {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: .9rem;
   }
-  .id-brand-text strong { display: block; font-size: 0.95rem; }
-  .id-brand-text small { font-size: 0.72rem; opacity: 0.85; }
-
-  .id-card-body-row { display: flex; align-items: center; gap: 14px; padding: 18px 20px 10px; }
-  .id-avatar-circle {
-    width: 58px;
-    height: 58px;
-    border-radius: 18px;
-    background: rgba(37, 99, 235, 0.15);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.4rem;
-    font-weight: 800;
-    overflow: hidden;
-    color: var(--brand-primary);
-  }
-  .id-avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
-  .id-text-info h3 { margin: 0 0 2px; font-size: 1.05rem; font-weight: 800; }
-  .id-number { font-size: 0.78rem; color: var(--text-muted); font-weight: 600; }
-  .id-class-badge {
-    display: inline-block;
+  .qr-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 16px;
     margin-top: 4px;
-    background: rgba(37, 99, 235, 0.12);
-    color: var(--brand-primary);
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 0.74rem;
-    font-weight: 750;
   }
-
-  .qr-canvas-holder {
-    background: #ffffff;
+  .qr-card {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 14px;
     padding: 16px;
-    margin: 12px 20px;
-    border-radius: 20px;
-    border: 1px dashed var(--border-subtle);
-    display: flex;
-    justify-content: center;
+    background: var(--card-alt);
+    color: #17243a;
+    text-align: center;
   }
-
-  .qr-info-detail-box {
-    margin: 4px 20px 10px;
-    padding: 12px 14px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-glass);
-    border-radius: 12px;
-  }
-  .detail-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.8rem;
-    padding: 3px 0;
-  }
-  .detail-label { color: var(--text-muted); font-weight: 600; }
-  .detail-val { font-weight: 750; }
-
-  .qr-security-footer {
+  .barcode-student-heading {
     display: flex;
     align-items: center;
+    gap: 11px;
+    margin: 0 0 14px;
+    text-align: left;
+    min-width: 0;
+  }
+  .barcode-avatar {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
+    background: #e5edff;
+    color: #315fe5;
+    font-size: .88rem;
+    font-weight: 850;
+  }
+  .barcode-avatar img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .barcode-student-name { min-width: 0; }
+  .barcode-student-name h3 {
+    margin: 0;
+    overflow-wrap: anywhere;
+    color: #17243a;
+    font-size: 1rem;
+    line-height: 1.3;
+    font-weight: 850;
+  }
+  .barcode-student-name p {
+    margin: 2px 0 0;
+    color: #718096;
+    font-size: .72rem;
+  }
+  .qr-img {
+    display: flex;
     justify-content: center;
-    gap: 6px;
-    padding: 8px 20px 18px;
-    font-size: 0.74rem;
-    font-weight: 700;
-    color: var(--brand-primary);
+    align-items: center;
+    margin-top: 14px;
+    padding: 10px;
+    background: #fff;
+    border-radius: 12px;
+    min-height: 220px;
+  }
+  .qr-img img {
+    width: 200px;
+    max-width: 100%;
+    height: auto;
+    display: block;
+    image-rendering: pixelated;
+  }
+  .qr-code {
+    text-align: center;
+    margin-top: 10px;
+    font-family: ui-monospace, monospace;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #17243a;
+  }
+  .barcode-card-caption {
+    margin: 8px 0 0;
+    color: #718096;
+    font-size: .72rem;
+    line-height: 1.5;
+  }
+  .qr-loading {
+    color: #718096;
+    font-size: .85rem;
+  }
+  @media (max-width: 520px) {
+    .barcode-page { padding: 4px 0 100px; }
+    .qr-grid { grid-template-columns: minmax(0, 1fr); }
+    .qr-card { width: 100%; padding: 14px; }
+    .qr-img { min-height: 210px; padding: 10px; }
+    .qr-img img { width: min(200px, 100%); }
   }
 
   /* FLOATING DOCK BOTTOM NAVBAR */
@@ -2624,8 +2785,36 @@
     padding: 24px;
     animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
-  .modal-glass-box { border-radius: 28px; max-height: 90vh; overflow-y: auto; margin: 16px; }
+  /* Halaman pembayaran dibuat penuh layar tanpa sudut/radius. */
+  .modal-glass-box {
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: 100dvh;
+    min-height: 100dvh;
+    overflow-y: auto;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: clamp(20px, 4vw, 44px);
+  }
+  .digital-qr-code-label {
+    text-align: center;
+    margin: -4px 20px 12px;
+    color: var(--text-main);
+    font-size: 1rem;
+    font-weight: 850;
+    letter-spacing: .16em;
+  }
+  .qr-canvas-holder canvas { width: min(260px, 100%) !important; height: auto !important; image-rendering: pixelated; }
 
+  .modal-glass-box > .sheet-panel-header,
+  .modal-glass-box > .student-ref-banner,
+  .modal-glass-box > .dialog-instruction,
+  .modal-glass-box > .rekening-cards-stack,
+  .modal-glass-box > .btn-action-primary { width: min(100%, 900px); margin-left: auto; margin-right: auto; }
+  .modal-glass-box > .sheet-panel-header { margin-top: 4px; }
   .sheet-pill-handle { width: 44px; height: 4px; background: var(--border-subtle); border-radius: 999px; margin: 0 auto 16px; }
   .sheet-panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
   .sheet-panel-header h3 { margin: 0; font-size: 1.1rem; font-weight: 800; }
@@ -2879,5 +3068,143 @@
   .rules-list p { color:#64748b; font-size:.83rem; line-height:1.65; margin:7px 0 0; }
   .rules-footnote { color:#64748b; font-size:.76rem; line-height:1.5; margin-top:14px; }
   @media(max-width:650px) { .finance-row { align-items:flex-start; flex-direction:column; gap:9px; } .rules-list { grid-template-columns:1fr; } .rules-mark { display:none; } }
+
+
+
+  /* ===== REVISI RESPONSIVE PEMBAYARAN, TABUNGAN & SPP ===== */
+  .modal-center {
+    align-items: stretch !important;
+    justify-content: stretch !important;
+    padding: 0 !important;
+  }
+  .modal-center .modal-glass-box {
+    width: 100vw !important;
+    max-width: none !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    min-height: 100dvh !important;
+    margin: 0 !important;
+    padding: clamp(16px, 3vw, 42px) !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-center .sheet-panel-header,
+  .modal-center .student-ref-banner,
+  .modal-center .dialog-instruction,
+  .modal-center .rekening-cards-stack,
+  .modal-center > .modal-glass-box > .btn-action-primary {
+    width: min(100%, 1080px) !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+  }
+  .modal-center .sheet-panel-header { flex: 0 0 auto; }
+  .modal-center .student-ref-banner {
+    box-sizing: border-box;
+    padding: clamp(16px, 2.5vw, 26px);
+    gap: 16px;
+    border-radius: 0 !important;
+    overflow-wrap: anywhere;
+  }
+  .modal-center .dialog-instruction {
+    line-height: 1.7;
+    font-size: clamp(.9rem, 1.2vw, 1rem);
+  }
+  .modal-center .rekening-cards-stack {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .modal-center .bank-glass-tile {
+    min-width: 0;
+    border-radius: 0 !important;
+    padding: clamp(16px, 2vw, 24px);
+  }
+  .modal-center .bank-name-wrap { min-width: 0; overflow-wrap: anywhere; }
+  .modal-center .bank-digits-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .modal-center .digits-number { min-width: 0; overflow-wrap: anywhere; font-size: clamp(1.05rem, 2vw, 1.4rem); }
+  .modal-center .btn-action-primary { max-width: 1080px; margin-top: 22px !important; border-radius: 0 !important; }
+
+  /* Lebarkan area isi Tabungan dan SPP; hilangkan panel ber-radius. */
+  .modern-app .page-box {
+    width: 100%;
+    max-width: none;
+    border-radius: 0 !important;
+    padding: clamp(18px, 3vw, 36px) !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+  .modern-app .page-box:has(.spp-overview-grid),
+  .modern-app .page-box:has(.finance-list) {
+    width: 100%;
+    max-width: none;
+    border-radius: 0 !important;
+  }
+  .modern-app .spp-overview-grid { gap: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modern-app .spp-kpi-card {
+    min-height: 116px;
+    justify-content: center;
+    padding: 24px clamp(16px, 2.5vw, 32px);
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .modern-app .kpi-label { font-size: .88rem; }
+  .modern-app .kpi-value { font-size: clamp(1.35rem, 2.2vw, 1.8rem); }
+  .modern-app .segmented-control-bar {
+    width: 100%;
+    border-radius: 0 !important;
+    padding: 4px;
+    gap: 4px;
+  }
+  .modern-app .seg-btn { min-height: 46px; font-size: .9rem; border-radius: 0 !important; }
+  .modern-app .search-line { border-radius: 0 !important; min-height: 50px; }
+  .modern-app .spp-entry-card {
+    width: 100%;
+    min-height: 86px;
+    padding: 22px 8px !important;
+    border-radius: 0 !important;
+    border-bottom: 1px solid #e8edf4 !important;
+    gap: 16px;
+  }
+  .modern-app .spp-title { font-size: 1.08rem; }
+  .modern-app .badge-status-paid,
+  .modern-app .badge-status-unpaid { font-size: .85rem; }
+  .modern-app .btn-spp-action { border-radius: 0 !important; padding: 11px 18px; font-size: .86rem; }
+  .modern-app .finance-row {
+    min-height: 84px;
+    padding: 22px 8px;
+    border-bottom: 1px solid #e8edf4 !important;
+  }
+  .modern-app .finance-row-main strong { font-size: 1.02rem; }
+  .modern-app .finance-row-main span,
+  .modern-app .finance-row-main small { font-size: .84rem; }
+  .modern-app .finance-amount { font-size: 1rem; }
+  .modern-app .recap-total-strip { border-radius: 0 !important; padding: 22px clamp(16px, 2vw, 28px); font-size: 1rem; }
+
+  @media (max-width: 700px) {
+    .modal-center .modal-glass-box { padding: 16px !important; }
+    .modal-center .rekening-cards-stack { grid-template-columns: 1fr; gap: 12px; }
+    .modal-center .student-ref-banner { align-items: flex-start; }
+    .modal-center .bank-digits-row { justify-content: space-between; }
+    .modal-center .btn-action-primary { width: 100%; }
+    .modern-app .page-box { padding: 16px !important; }
+    .modern-app .spp-overview-grid { grid-template-columns: 1fr; gap: 0; }
+    .modern-app .spp-kpi-card { min-height: 94px; }
+    .modern-app .spp-entry-card { align-items: flex-start; flex-direction: column; }
+    .modern-app .btn-spp-action { width: 100%; }
+    .modern-app .segmented-control-bar { overflow-x: auto; }
+    .modern-app .seg-btn { flex: 0 0 auto; }
+  }
+  @media (max-width: 380px) {
+    .modal-center .sheet-panel-header h3 { font-size: 1rem; }
+    .modal-center .student-ref-banner { padding: 14px; }
+    .modal-center .digits-number { font-size: 1rem; }
+    .modern-app .page-title { font-size: 1.2rem; }
+  }
 
 </style>
