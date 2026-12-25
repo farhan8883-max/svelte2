@@ -9,6 +9,7 @@
     price: number;
     stock: number;
     image: string | null;
+    category: "Jajanan" | "Barang" | "Minuman";
     created_at?: string;
   }
 
@@ -16,7 +17,7 @@
     id: string;
     username: string;
     email: string;
-    role: "admin" | "santri";
+    role: "admin" | "santri" | "ustad" | "kasir";
     full_name?: string | null;
     nama_lengkap?: string | null;
     avatar_url?: string | null;
@@ -61,8 +62,8 @@
     username?: string;
   }
 
-  type Section = "market" | "products" | "history" | "finance";
-  type Category = "Semua" | "Jajanan" | "Barang" | "Tea";
+  type Section = "market" | "products" | "history" | "expenses" | "finance";
+  type Category = "Semua" | "Jajanan" | "Barang" | "Minuman";
 
   const APP_TIME_ZONE = "Asia/Jakarta";
 
@@ -124,7 +125,8 @@
     name: "",
     price: "",
     stock: "",
-    image: ""
+    image: "",
+    category: "Jajanan" as "Jajanan" | "Barang" | "Minuman"
   };
 
   let balanceCache = new Map<string, number>();
@@ -137,6 +139,7 @@
   let scannerTimer: number | null = null;
   let scannerBusy = false;
   let scannerMessage = "Arahkan kamera ke QR Code santri.";
+  let manualQrInput = "";
   let scanOrigin: "market" | "checkout" = "checkout";
   let scannedSantri: User | null = null;
   let receipt: ReceiptData | null = null;
@@ -195,24 +198,9 @@
   }
 
   function productCategory(product: Product): Exclude<Category, "Semua"> {
-    const name = product.name.toLowerCase();
-
-    if (
-      name.includes("tea") ||
-      name.includes("teh") ||
-      name.includes("matcha")
-    ) return "Tea";
-
-    if (
-      name.includes("coffee") ||
-      name.includes("kopi") ||
-      name.includes("latte") ||
-      name.includes("americano") ||
-      name.includes("espresso") ||
-      name.includes("cappuccino") ||
-      name.includes("mocha")
-    ) return "Jajanan";
-
+    if (product.category === "Jajanan" || product.category === "Barang" || product.category === "Minuman") {
+      return product.category;
+    }
     return "Barang";
   }
 
@@ -291,6 +279,21 @@
     .reduce((sum, entry) => sum + Number(entry.amount), 0);
 
   $: financeNet = financeSales + financeIncome - financeExpenses;
+  $: financeChartPoints = (() => {
+    const grouped = new Map<string, { sales: number; income: number; expense: number }>();
+    for (const entry of filteredFinanceEntries) {
+      const point = grouped.get(entry.date) || { sales: 0, income: 0, expense: 0 };
+      if (isSaleEntry(entry)) point.sales += Number(entry.amount) || 0;
+      else if (entry.kind === "pemasukan") point.income += Number(entry.amount) || 0;
+      else point.expense += Number(entry.amount) || 0;
+      grouped.set(entry.date, point);
+    }
+    return [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-14).map(([date, value]) => ({
+      ...value,
+      label: date.slice(5).replace("-", "/")
+    }));
+  })();
+  $: financeChartMax = Math.max(1, ...financeChartPoints.flatMap((p) => [p.sales, p.income, p.expense]));
 
   $: filteredUsers = users.filter((user) =>
     user.username.toLowerCase().includes(userSearch.toLowerCase().trim())
@@ -301,11 +304,16 @@
   ) || null;
 
   function changeSection(section: Section) {
+    // Admin dan kasir memiliki akses penuh ke seluruh fitur Market.
     activeSection = section;
     sidebarOpen = false;
     showCart = false;
 
     if (section === "history") void loadHistory();
+    if (section === "expenses") {
+      if (!expenseForm.date) expenseForm.date = todayDate();
+      void loadFinanceEntries();
+    }
     if (section === "finance") {
       if (!expenseForm.date) expenseForm.date = todayDate();
       void loadFinanceEntries();
@@ -391,7 +399,7 @@
   async function loadProducts() {
     const { data, error } = await supabase
       .from("products")
-      .select("id,name,price,stock,image,created_at")
+      .select("id,name,price,stock,image,category,created_at")
       .order("id", { ascending: false });
 
     if (error) {
@@ -399,7 +407,7 @@
       return;
     }
 
-    products = (data || []) as Product[];
+    products = (data || []).map((item: any) => ({ ...item, category: item.category || "Barang" })) as Product[];
   }
 
   async function loadUsers() {
@@ -527,13 +535,14 @@
 
   async function openScanner(origin: "market" | "checkout") {
     scanOrigin = origin;
+    manualQrInput = "";
     scannerMessage = "Meminta izin kamera...";
     showScanner = true;
     await tick();
 
     const Detector = (window as unknown as { BarcodeDetector?: QRDetectorConstructor }).BarcodeDetector;
     if (!Detector) {
-      scannerMessage = "Browser ini belum mendukung pemindai QR bawaan. Gunakan Chrome terbaru di HP atau laptop.";
+      scannerMessage = "Pemindai otomatis belum didukung browser ini. Coba Chrome terbaru atau masukkan ID santri dari QR secara manual di bawah.";
       return;
     }
 
@@ -738,7 +747,7 @@
       const productIds = itemsSnapshot.map((item) => item.product.id);
       const { data: latestProducts, error: stockReadError } = await supabase
         .from("products")
-        .select("id,name,price,stock,image")
+        .select("id,name,price,stock,image,category")
         .in("id", productIds);
       if (stockReadError) throw stockReadError;
 
@@ -1169,7 +1178,7 @@
 
   function openAddProduct() {
     editingProductId = null;
-    productForm = { name: "", price: "", stock: "", image: "" };
+    productForm = { name: "", price: "", stock: "", image: "", category: "Jajanan" };
     showProductModal = true;
   }
 
@@ -1179,7 +1188,8 @@
       name: product.name,
       price: String(product.price),
       stock: String(product.stock),
-      image: product.image || ""
+      image: product.image || "",
+      category: product.category || "Barang"
     };
     showProductModal = true;
   }
@@ -1211,7 +1221,8 @@
         name,
         price,
         stock,
-        image: image || null
+        image: image || null,
+        category: productForm.category
       };
 
       if (editingProductId === null) {
@@ -1285,14 +1296,17 @@
       return;
     }
 
-    if (currentUser?.role !== "admin") {
-      alert("Akses ditolak");
-      goto("/");
+    // Halaman market dapat digunakan admin dan kasir.
+    // Role lain tidak boleh masuk ke halaman ini.
+    if (!currentUser || !["admin", "kasir"].includes(currentUser.role)) {
+      alert("Akses ditolak. Halaman Market hanya untuk admin dan kasir.");
+      goto(currentUser?.role === "santri" ? "/santri" : currentUser?.role === "ustad" ? "/ustad" : "/login");
       return;
     }
 
-    await loadUsers();
+    // Admin dan kasir memuat seluruh data Market dan fitur administrasi Market.
     await Promise.all([
+      loadUsers(),
       loadProducts(),
       loadHistory(),
       loadFinanceEntries()
@@ -1353,19 +1367,24 @@
       </button>
 
       <button class:active={activeSection === "products"} on:click={() => changeSection("products")}>
-        <span class="material-symbols-rounded nav-icon">inventory_2</span>
-        <span>Produk</span>
-      </button>
+          <span class="material-symbols-rounded nav-icon">inventory_2</span>
+          <span>Produk</span>
+        </button>
 
-      <button class:active={activeSection === "history"} on:click={() => changeSection("history")}>
-        <span class="material-symbols-rounded nav-icon">history</span>
-        <span>History</span>
-      </button>
+        <button class:active={activeSection === "history"} on:click={() => changeSection("history")}>
+          <span class="material-symbols-rounded nav-icon">history</span>
+          <span>History</span>
+        </button>
 
-      <button class:active={activeSection === "finance"} on:click={() => changeSection("finance")}>
-        <span class="material-symbols-rounded nav-icon">account_balance_wallet</span>
-        <span>Keuangan</span>
-      </button>
+        <button class:active={activeSection === "expenses"} on:click={() => changeSection("expenses")}>
+          <span class="material-symbols-rounded nav-icon">receipt_long</span>
+          <span>Pengeluaran Santri</span>
+        </button>
+
+        <button class:active={activeSection === "finance"} on:click={() => changeSection("finance")}>
+          <span class="material-symbols-rounded nav-icon">account_balance_wallet</span>
+          <span>Keuangan</span>
+        </button>
 
       <button class="cart-nav" on:click={openCart}>
         <span class="material-symbols-rounded nav-icon">shopping_bag</span>
@@ -1378,8 +1397,8 @@
       <div class="user-box">
         <span class="user-avatar">A</span>
         <div>
-          <strong>{currentUser?.username || "Admin"}</strong>
-          <small>Administrator</small>
+          <strong>{currentUser?.username || "Pengguna"}</strong>
+          <small>{currentUser?.role === "kasir" ? "Kasir Market" : "Administrator"}</small>
         </div>
       </div>
 
@@ -1427,7 +1446,7 @@
 
         <div class="toolbar">
           <div class="category-tabs">
-            {#each ["Semua", "Jajanan", "Barang", "Tea"] as category}
+            {#each ["Semua", "Jajanan", "Barang", "Minuman"] as category}
               <button
                 class:active={categoryFilter === category}
                 on:click={() => categoryFilter = category as Category}
@@ -1648,6 +1667,92 @@
       </section>
     {/if}
 
+    {#if activeSection === "expenses"}
+      <section class="page">
+        <div class="page-header">
+          <div>
+            <span class="eyebrow">PEMBUKUAN SANTRI</span>
+            <h1>Catatan Pengeluaran Santri</h1>
+            <p>Catat pengeluaran setiap santri secara terpisah dari rekap keuangan market.</p>
+          </div>
+          <button class="secondary-button" on:click={() => loadFinanceEntries()}>↻ Perbarui Data</button>
+        </div>
+
+        <div class="admin-table-card expense-entry-card">
+          <div class="card-heading">
+            <div>
+              <h3>Tambah Catatan Pengeluaran</h3>
+              <span>Saldo santri berkurang dan pemasukan kasir bertambah sesuai nominal.</span>
+            </div>
+            <span class="expense-heading-icon">＋</span>
+          </div>
+          <div class="expense-form-body">
+            <div class="expense-form-grid">
+              <label class="form-label">Pilih santri
+                <select class="form-input" bind:value={expenseForm.santriId}>
+                  <option value="">-- Pilih nama santri --</option>
+                  {#each users as santri}
+                    <option value={santri.id}>{santri.username}</option>
+                  {/each}
+                </select>
+              </label>
+              <label class="form-label">Jenis pengeluaran
+                <select class="form-input" bind:value={expenseForm.category}>
+                  {#each expenseOptions as option}
+                    <option value={option}>{option}</option>
+                  {/each}
+                </select>
+              </label>
+              {#if expenseForm.category === "Lainnya"}
+                <label class="form-label">Nama pengeluaran custom
+                  <input class="form-input" bind:value={expenseForm.customName} placeholder="Nama pengeluaran" />
+                </label>
+              {/if}
+              <label class="form-label">Nominal (Rp)
+                <input class="form-input" type="number" min="1" step="1" bind:value={expenseForm.amount} placeholder="Contoh: 25000" />
+              </label>
+              <label class="form-label">Tanggal
+                <input class="form-input" type="date" bind:value={expenseForm.date} />
+              </label>
+              <label class="form-label expense-note-field">Keterangan (opsional)
+                <input class="form-input" bind:value={expenseForm.note} placeholder="Keterangan pengeluaran" />
+              </label>
+            </div>
+            <div class="expense-form-footer">
+              <p>Pastikan nama santri, kategori, tanggal, dan nominal sudah benar sebelum menyimpan.</p>
+              <button class="primary-button" disabled={savingExpense} on:click={saveExpense}>
+                {savingExpense ? "Menyimpan..." : "＋ Simpan Catatan Pengeluaran"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-table-card">
+          <div class="card-heading">
+            <div><h3>Riwayat Pengeluaran Santri</h3><span>Daftar pengeluaran yang tercatat pada akun santri.</span></div>
+            <label class="date-filter"><span>Filter tanggal</span><input type="date" bind:value={financeDate} /></label>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Tanggal</th><th>Santri</th><th>Keterangan</th><th>Nominal</th></tr></thead>
+              <tbody>
+                {#each filteredFinanceEntries.filter((entry) => entry.kind === "pengeluaran" && !isSaleEntry(entry)) as entry}
+                  <tr>
+                    <td>{formatDateShort(entry.date)}</td>
+                    <td>{users.find((u) => String(u.id) === String(entry.user_id))?.username || "Santri"}</td>
+                    <td>{entry.name}</td>
+                    <td class="money">− Rp {formatRupiah(entry.amount)}</td>
+                  </tr>
+                {:else}
+                  <tr><td colspan="4" class="table-empty">Belum ada catatan pengeluaran santri.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    {/if}
+
     {#if activeSection === "finance"}
       <section class="page">
         <div class="page-header">
@@ -1666,68 +1771,6 @@
               <button class="secondary-button" on:click={() => financeDate = ""}>Semua Tanggal</button>
             {/if}
             <button class="primary-button" on:click={exportFinanceCSV}>↓ Export Rekap</button>
-          </div>
-        </div>
-
-        <div class="admin-table-card expense-entry-card">
-          <div class="card-heading">
-            <div>
-              <h3>Catat Pengeluaran Santri</h3>
-              <span>Satu pencatatan otomatis mengurangi saldo santri dan menambah pemasukan akun kasir.</span>
-            </div>
-            <span class="expense-heading-icon">＋</span>
-          </div>
-
-          <div class="expense-form-body">
-            <div class="expense-form-grid">
-              <label class="form-label">
-                Pilih santri
-                <select class="form-input" bind:value={expenseForm.santriId}>
-                  <option value="">-- Pilih nama santri --</option>
-                  {#each users as santri}
-                    <option value={santri.id}>{santri.username}</option>
-                  {/each}
-                </select>
-              </label>
-
-              <label class="form-label">
-                Jenis pengeluaran
-                <select class="form-input" bind:value={expenseForm.category}>
-                  {#each expenseOptions as option}
-                    <option value={option}>{option}</option>
-                  {/each}
-                </select>
-              </label>
-
-              {#if expenseForm.category === "Lainnya"}
-                <label class="form-label">
-                  Nama pengeluaran custom
-                  <input class="form-input" bind:value={expenseForm.customName} placeholder="Contoh: biaya kegiatan atau kebutuhan khusus" />
-                </label>
-              {/if}
-
-              <label class="form-label">
-                Nominal (Rp)
-                <input class="form-input" type="number" min="1" step="1" bind:value={expenseForm.amount} placeholder="Contoh: 25000" />
-              </label>
-
-              <label class="form-label">
-                Tanggal
-                <input class="form-input" type="date" bind:value={expenseForm.date} />
-              </label>
-
-              <label class="form-label expense-note-field">
-                Keterangan (opsional)
-                <input class="form-input" bind:value={expenseForm.note} placeholder="Contoh: denda keterlambatan" />
-              </label>
-            </div>
-
-            <div class="expense-form-footer">
-              <p>Saldo santri terpotong sesuai nominal, sementara nominal yang sama masuk sebagai pemasukan ke akun kasir/admin yang sedang login.</p>
-              <button class="primary-button" disabled={savingExpense} on:click={saveExpense}>
-                {savingExpense ? "Menyimpan..." : "＋ Simpan Transaksi Santri & Kasir"}
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1751,6 +1794,43 @@
             <span>{financeNet >= 0 ? "Untung Bersih" : "Rugi Bersih"}</span>
             <strong>Rp {formatRupiah(Math.abs(financeNet))}</strong>
             <small>Penjualan + pemasukan − pengeluaran</small>
+          </div>
+        </div>
+
+        <div class="admin-table-card finance-chart-card">
+          <div class="card-heading">
+            <div><h3>Grafik Rekap Keuangan</h3><span>Line chart pemasukan, penjualan, dan pengeluaran berdasarkan tanggal.</span></div>
+          </div>
+          <div class="finance-line-chart">
+            <svg viewBox="0 0 900 300" role="img" aria-label="Grafik garis rekap keuangan">
+              <defs>
+                <linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0%" stop-color="#2c91d4" stop-opacity=".22" />
+                  <stop offset="100%" stop-color="#2c91d4" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              {#each [55, 105, 155, 205, 255] as y}
+                <line x1="65" x2="875" y1={y} y2={y} stroke="#e4edf4" stroke-dasharray="4 5" />
+              {/each}
+              <line x1="65" x2="65" y1="25" y2="255" stroke="#b8cbd8" />
+              <line x1="65" x2="875" y1="255" y2="255" stroke="#b8cbd8" />
+              {#if financeChartPoints.length > 1}
+                <polyline points={financeChartPoints.map((p, i) => `${65 + i * (810 / (financeChartPoints.length - 1))},${255 - (p.sales / financeChartMax) * 205}`).join(" ")} fill="none" stroke="#278bc8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+                <polyline points={financeChartPoints.map((p, i) => `${65 + i * (810 / (financeChartPoints.length - 1))},${255 - (p.income / financeChartMax) * 205}`).join(" ")} fill="none" stroke="#20a78b" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+                <polyline points={financeChartPoints.map((p, i) => `${65 + i * (810 / (financeChartPoints.length - 1))},${255 - (p.expense / financeChartMax) * 205}`).join(" ")} fill="none" stroke="#e59a45" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+                {#each financeChartPoints as point, i}
+                  <circle cx={65 + i * (810 / (financeChartPoints.length - 1))} cy={255 - (point.sales / financeChartMax) * 205} r="4" fill="#278bc8" />
+                  <circle cx={65 + i * (810 / (financeChartPoints.length - 1))} cy={255 - (point.income / financeChartMax) * 205} r="4" fill="#20a78b" />
+                  <circle cx={65 + i * (810 / (financeChartPoints.length - 1))} cy={255 - (point.expense / financeChartMax) * 205} r="4" fill="#e59a45" />
+                  {#if i === 0 || i === financeChartPoints.length - 1 || i % Math.ceil(financeChartPoints.length / 6) === 0}
+                    <text x={65 + i * (810 / (financeChartPoints.length - 1))} y="280" text-anchor="middle" font-size="11" fill="#7890a2">{point.label}</text>
+                  {/if}
+                {/each}
+              {:else}
+                <text x="470" y="145" text-anchor="middle" font-size="14" fill="#7890a2">Belum cukup data untuk menampilkan garis grafik.</text>
+              {/if}
+            </svg>
+            <div class="chart-legend"><span><i class="legend-sales"></i> Penjualan</span><span><i class="legend-income"></i> Pemasukan lain</span><span><i class="legend-expense"></i> Pengeluaran</span></div>
           </div>
         </div>
 
@@ -1974,6 +2054,12 @@
         <div class="drawer-header"><div><span class="eyebrow">PEMBAYARAN SANTRI</span><h2>Scan QR Santri</h2></div><button class="close-button" on:click={closeScanner}>×</button></div>
         <div class="camera-frame"><video bind:this={scannerVideo} autoplay muted playsinline></video><div class="scan-corners"></div><div class="scan-line"></div></div>
         <p class="scanner-message">{scannerMessage}</p>
+        <div class="scanner-manual">
+          <label class="form-label">Alternatif: masukkan isi QR / ID santri
+            <input class="form-input" bind:value={manualQrInput} placeholder="Contoh: SANTRI:123" />
+          </label>
+          <button class="primary-button full" disabled={!manualQrInput.trim()} on:click={() => findSantriFromQr(manualQrInput)}>Cari Santri</button>
+        </div>
         <button class="secondary-button full" on:click={closeScanner}>Tutup Scanner</button>
       </div>
     </div>
@@ -2013,6 +2099,13 @@
         </label>
         <label class="form-label">Stock
           <input class="form-input" type="number" min="0" bind:value={productForm.stock} placeholder="10" />
+        </label>
+        <label class="form-label">Kategori produk
+          <select class="form-input" bind:value={productForm.category}>
+            <option value="Jajanan">Jajanan</option>
+            <option value="Barang">Barang</option>
+            <option value="Minuman">Minuman</option>
+          </select>
         </label>
         <label class="form-label">URL gambar
           <input class="form-input" bind:value={productForm.image} placeholder="https://..." />
@@ -2594,6 +2687,14 @@
     color: #365b72;
     background: white;
   }
+  .scanner-manual { display: grid; gap: 10px; margin: 14px 0; text-align: left; }
+  .finance-chart-card { margin: 18px 0; }
+  .finance-line-chart { padding: 8px 12px 16px; }
+  .finance-line-chart svg { width: 100%; height: auto; min-height: 210px; overflow: visible; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; color: #6e8799; font-size: 12px; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .chart-legend i { width: 9px; height: 9px; display: inline-block; border-radius: 50%; }
+  .legend-sales { background: #278bc8; } .legend-income { background: #20a78b; } .legend-expense { background: #e59a45; }
   .finance-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .expense-entry-card { margin-bottom: 17px; }
   .expense-heading-icon {
@@ -2889,7 +2990,15 @@
     .expense-note-field { grid-column: auto; }
     .expense-form-footer { align-items: stretch; flex-direction: column; }
     .expense-form-footer .primary-button { width: 100%; }
-    .finance-actions { width: 100%; }
+    .scanner-manual { display: grid; gap: 10px; margin: 14px 0; text-align: left; }
+  .finance-chart-card { margin: 18px 0; }
+  .finance-line-chart { padding: 8px 12px 16px; }
+  .finance-line-chart svg { width: 100%; height: auto; min-height: 210px; overflow: visible; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; color: #6e8799; font-size: 12px; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .chart-legend i { width: 9px; height: 9px; display: inline-block; border-radius: 50%; }
+  .legend-sales { background: #278bc8; } .legend-income { background: #20a78b; } .legend-expense { background: #e59a45; }
+  .finance-actions { width: 100%; }
     .finance-actions > * { flex: 1; }
     .date-filter { justify-content: space-between; }
     .date-filter input { min-width: 0; }
