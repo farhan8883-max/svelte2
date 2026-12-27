@@ -30,6 +30,7 @@
 		"html5-qrcode": "^2.3.8",
 		"jsbarcode": "^3.12.3",
 		"qrcode": "^1.5.4",
-		"xlsx": "^0.18.5"
+		"xlsx": "^0.18.5",
+		"@capacitor/core": "^7.0.0"
 	}
 }
