@@ -1,6 +1,6 @@
 import { build, files, version } from '$service-worker';
 
-const CACHE = `market-santri-${version}`;
+const CACHE = `daarulhikam-${version}`;
 
 const ASSETS = [
   ...build,
