@@ -1,15 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { registerPlugin } from "@capacitor/core";
   import { supabase } from "$lib/supabaseClient";
   import { goto } from "$app/navigation";
-
-  // Native Android plugin untuk Bluetooth Classic (SPP) RONGTA RP326.
-  // Plugin Android-nya disertakan terpisah pada paket integrasi.
-  interface RongtaBluetoothPlugin {
-    print(options: { data: string; deviceName?: string }): Promise<{ message?: string }>;
-  }
-  const RongtaBluetooth = registerPlugin<RongtaBluetoothPlugin>("RongtaBluetooth");
 
   interface Product {
     id: number;
@@ -850,68 +842,16 @@
     activeSection = "market";
   }
 
-  let printingReceipt = false;
-
-  function receiptText(value: unknown): string {
-    // Printer ESC/POS memakai code page; ubah karakter non-ASCII agar tidak
-    // menghasilkan simbol acak pada printer thermal.
-    return String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7E]/g, "?");
-  }
-
-  function receiptLine(left: string, right = "", width = 48): string {
-    const a = receiptText(left).slice(0, width);
-    const b = receiptText(right).slice(0, width);
-    return a.slice(0, Math.max(0, width - b.length)).padEnd(Math.max(0, width - b.length), " ") + b;
-  }
-
-  function makeEscPosReceipt(): string {
-    if (!receipt) return "";
-    const ESC = 0x1b;
-    const GS = 0x1d;
-    const bytes: number[] = [ESC, 0x40, ESC, 0x61, 0x01]; // initialize + center
-    const add = (value: string) => bytes.push(...new TextEncoder().encode(receiptText(value)), 0x0a);
-    const command = (...values: number[]) => bytes.push(...values);
-
-    command(ESC, 0x45, 1); add("DAARULHIKAM"); command(ESC, 0x45, 0);
-    add("MARKET SANTRI"); add("STRUK PEMBAYARAN");
-    add("----------------------------------------------");
-    command(ESC, 0x61, 0);
-    add(`Santri : ${receiptText(receipt.santri.full_name || receipt.santri.nama_lengkap || receipt.santri.username)}`);
-    add(`ID     : ${receiptText(receipt.santri.id)}`);
-    add(`Waktu  : ${new Date(receipt.timestamp).toLocaleString("id-ID", { timeZone: APP_TIME_ZONE })}`);
-    add("----------------------------------------------");
-    for (const item of receipt.items) {
-      const label = `${receiptText(item.product.name)} x${item.qty}`;
-      add(label.slice(0, 48));
-      add(receiptLine("", `Rp ${formatRupiah(item.product.price * item.qty)}`));
-    }
-    add("----------------------------------------------");
-    command(ESC, 0x45, 1); add(receiptLine("TOTAL", `Rp ${formatRupiah(receipt.total)}`)); command(ESC, 0x45, 0);
-    add(receiptLine("Saldo sebelum", `Rp ${formatRupiah(receipt.balanceBefore)}`));
-    add(receiptLine("Saldo sesudah", `Rp ${formatRupiah(receipt.balanceAfter)}`));
-    add("----------------------------------------------");
-    command(ESC, 0x61, 1, ESC, 0x45, 1); add("PEMBAYARAN BERHASIL");
-    command(ESC, 0x45, 0); add("Terima kasih"); add("");
-    command(0x0a, 0x0a, 0x0a, GS, 0x56, 0x00); // feed + cut
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
-    return btoa(binary);
-  }
-
-  async function printReceipt() {
-    if (!receipt || printingReceipt) return;
-    printingReceipt = true;
-    try {
-      const data = makeEscPosReceipt();
-      const result = await RongtaBluetooth.print({ data, deviceName: "RP326" });
-      alert(result?.message || "Struk berhasil dikirim ke printer RONGTA.");
-    } catch (error) {
-      console.error("Cetak Bluetooth RONGTA gagal:", error);
-      const detail = error instanceof Error ? error.message : String(error);
-      alert(`Tidak dapat mencetak melalui Bluetooth. Pastikan Market Santri dibuka dari APK Android Capacitor, printer sudah dipasangkan di pengaturan Bluetooth HP, dan plugin native RongtaBluetooth sudah dipasang.\n\nDetail: ${detail}`);
-    } finally {
-      printingReceipt = false;
-    }
+  function printReceipt() {
+    if (!receipt) return;
+    const printWindow = window.open("", "_blank", "width=420,height=720");
+    if (!printWindow) return alert("Izinkan popup untuk mencetak struk.");
+    const rows = receipt.items.map((item) => `<tr><td>${escapeHtml(item.product.name)} x${item.qty}</td><td style="text-align:right">Rp ${formatRupiah(item.product.price * item.qty)}</td></tr>`).join("");
+    const name = escapeHtml(receipt.santri.full_name || receipt.santri.nama_lengkap || receipt.santri.username);
+    printWindow.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Struk Market Santri</title><style>body{font:14px Arial;padding:22px;color:#102f49}header{text-align:center}header img{width:56px;height:56px;object-fit:contain}h2{margin:8px 0}table{width:100%;border-collapse:collapse;margin:18px 0}td{padding:8px 0;border-bottom:1px dashed #bbb}.total{font-size:20px;font-weight:bold}.status{text-align:center;background:#e8f8ef;color:#147a43;padding:10px;font-weight:bold;margin-top:16px}</style></head><body><header><img src="logo.png"><h2>Daarulhikam</h2><b>Market Santri</b><p>Struk Pembayaran</p></header><p>Santri: ${name}<br>ID: ${escapeHtml(String(receipt.santri.id))}<br>Tanggal: ${new Date(receipt.timestamp).toLocaleString("id-ID",{timeZone:"Asia/Jakarta"})}</p><table>${rows}</table><p class="total">Total: Rp ${formatRupiah(receipt.total)}</p><p>Saldo sebelum: Rp ${formatRupiah(receipt.balanceBefore)}<br>Saldo sesudah: Rp ${formatRupiah(receipt.balanceAfter)}</p><div class="status">PEMBAYARAN BERHASIL</div></body></html>`);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
   }
 
   async function loadHistory() {
@@ -2135,7 +2075,7 @@
         <div class="receipt-total"><span>Total pembayaran</span><strong>Rp {formatRupiah(receipt.total)}</strong></div>
         <div class="receipt-balance"><div><span>Saldo sebelum</span><strong>Rp {formatRupiah(receipt.balanceBefore)}</strong></div><div><span>Saldo sesudah</span><strong>Rp {formatRupiah(receipt.balanceAfter)}</strong></div></div>
         <div class="receipt-status">PEMBAYARAN BERHASIL</div>
-        <div class="receipt-actions"><button class="secondary-button" on:click={printReceipt} disabled={printingReceipt}>{printingReceipt ? "Mengirim ke Printer..." : "Cetak via Bluetooth"}</button><button class="primary-button" on:click={startNewTransaction}>Transaksi Baru</button></div>
+        <div class="receipt-actions"><button class="secondary-button" on:click={printReceipt}>Cetak Struk</button><button class="primary-button" on:click={startNewTransaction}>Transaksi Baru</button></div>
       </div>
     </div>
   {/if}
