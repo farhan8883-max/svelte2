@@ -17,6 +17,7 @@
   let loading = false;
   let message = "";
   let isError = false;
+  let authChecking = true;
 
   let robotEl: SVGSVGElement;
   let px = 0;
@@ -41,13 +42,46 @@
           ? "Hmm, coba cek lagi ya 🥺"
           : hello;
 
-  // ---------- Tema ----------
+  // ---------- Pemeriksaan sesi + tema ----------
+  const roleTargets: Record<string, string> = {
+    admin: "/dashboard",
+    ustad: "/ustad",
+    santri: "/santri",
+    kasir: "/market"
+  };
+
   onMount(() => {
+    // Tema
     try {
       const saved = localStorage.getItem("theme");
       if (saved === "light" || saved === "dark") theme = saved;
       else theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     } catch {}
+
+    // Jika sudah memiliki data login, langsung arahkan ke dashboard sesuai role.
+    try {
+      const savedUser = localStorage.getItem("user");
+
+      if (savedUser) {
+        const user = JSON.parse(savedUser);
+        const target = roleTargets[String(user?.role || "").toLowerCase()];
+
+        if (user && user.id != null && target) {
+          goto(target, { replaceState: true });
+          return;
+        }
+
+        // Data sesi tidak valid / role tidak dikenal.
+        localStorage.removeItem("user");
+      }
+    } catch {
+      try {
+        localStorage.removeItem("user");
+      } catch {}
+    }
+
+    // Belum login: tampilkan halaman login.
+    authChecking = false;
   });
 
   function toggleTheme() {
@@ -141,13 +175,6 @@
       message = "Login berhasil!";
 
       // Pengarahan berdasarkan role akun
-      const roleTargets: Record<string, string> = {
-        admin: "/dashboard",
-        ustad: "/ustad",
-        santri: "/santri",
-        kasir: "/market"
-      };
-
       const target = roleTargets[String(data.role || "").toLowerCase()];
 
       // Tolak role yang belum dikenali agar tidak salah diarahkan.
@@ -179,6 +206,13 @@
 <svelte:window on:pointermove={track} />
 
 <div class="auth" data-theme={theme}>
+  {#if authChecking}
+    <div class="auth-checking" role="status" aria-live="polite">
+      <div class="check-spinner"></div>
+      <strong>Memeriksa sesi login...</strong>
+      <span>Mohon tunggu sebentar</span>
+    </div>
+  {/if}
   <!-- Langit: bulan/matahari, bintang, awan, siluet masjid -->
   <div class="sky" aria-hidden="true">
     <div class="orb"></div>
@@ -440,6 +474,33 @@
     --bubble: #ffffff;
     --bubble-text: #0f2a3d;
   }
+
+  .auth-checking {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--text);
+    background: linear-gradient(180deg, var(--bg-a) 0%, var(--bg-b) 55%, var(--bg-c) 100%);
+    font-family: var(--body);
+  }
+  .auth-checking span {
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .check-spinner {
+    width: 34px;
+    height: 34px;
+    border: 3px solid var(--card-line);
+    border-top-color: var(--gold);
+    border-radius: 50%;
+    animation: check-spin 0.8s linear infinite;
+  }
+  @keyframes check-spin { to { transform: rotate(360deg); } }
 
   .auth {
     position: relative;
